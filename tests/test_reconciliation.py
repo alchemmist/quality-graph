@@ -387,3 +387,12 @@ def test_throttle_reading_pr_graph_is_not_a_declaration_mismatch(
     with pytest.raises(GitHubError, match="rate limited"):
         reconcile_open_pulls(port, "main")
     assert all(method == "GET" for method, _, _ in port.requests)
+
+
+def test_summary_explains_empty_association_without_writes(tmp_path: Path) -> None:
+    port = setup()
+    set_response(port, "/actions/runs/10", RUN | {"pull_requests": []})
+    summary = tmp_path / "summary"
+    reconcile_open_pulls(port, "main", summary)
+    assert f"| #42 | {HEAD} | skipped | Empty pull_requests metadata" in summary.read_text()
+    assert all(method == "GET" for method, _, _ in port.requests)
