@@ -668,21 +668,15 @@ def test_publisher_ignores_non_pull_request_workflow_runs() -> None:
     assert publish_workflow_run(MemoryGitHubPort(), value).published is False
 
 
-def test_publisher_resolves_pull_from_commit_and_handles_no_association() -> None:
-    missing = MemoryGitHubPort()
-    missing.enqueue("GET", f"/commits/{'c' * 40}/pulls", [])
-    assert publish_workflow_run(missing, event("completed", pull=False)).published is False
-
-    missing_number = MemoryGitHubPort()
-    missing_number.enqueue("GET", f"/commits/{'c' * 40}/pulls", [{}])
-    assert publish_workflow_run(missing_number, event("completed", pull=False)).published is False
-
-    resolved = MemoryGitHubPort()
-    resolved.enqueue("GET", f"/commits/{'c' * 40}/pulls", [{"number": 41}, {"number": 42}])
-    configure_publication(resolved)
-    resolved.enqueue("GET", JOBS_PATH, {"jobs": []})
-    resolved.enqueue("GET", "/actions/runs/10/artifacts?per_page=100&page=1", {"artifacts": []})
-    assert publish_workflow_run(resolved, event("completed", pull=False)).published is True
+@pytest.mark.parametrize("action", ["requested", "completed"])
+@pytest.mark.parametrize("numbers", [[], [41, 42]])
+def test_event_publisher_requires_unambiguous_association(action: str, numbers: list[int]) -> None:
+    port = MemoryGitHubPort()
+    value = event(action)
+    value["workflow_run"]["pull_requests"] = [{"number": number} for number in numbers]
+    publish = watch_workflow_run if action == "requested" else publish_workflow_run
+    assert not publish(port, value).published
+    assert not port.requests
 
 
 def test_publisher_rejects_unknown_action_and_invalid_event_values() -> None:
