@@ -62,7 +62,7 @@ class WorkflowRunEvent:
         pulls = JSON.array(run.get("pull_requests", []), "workflow pull requests")
         pull_number: int | None = None
         pull_head: str | None = None
-        if pulls:
+        if len(pulls) == 1:
             pull = JSON.object(pulls[0], "workflow pull request")
             pull_number = JSON.optional_integer(pull.get("number"), "pull request number")
             head = pull.get("head")
@@ -106,7 +106,7 @@ def publish_workflow_run(
     event = WorkflowRunEvent.from_value(event_value)
     if event.event != "pull_request" or event.action != "completed":
         return PublicationOutcome(published=False)
-    number = event.pull_request or _resolve_pull_request(port, event.workflow_head_sha)
+    number = event.pull_request
     if number is None:
         return PublicationOutcome(published=False)
     pull = _pull_request(port, number)
@@ -179,7 +179,7 @@ def watch_workflow_run(
     event = WorkflowRunEvent.from_value(event_value)
     if event.event != "pull_request" or event.action != "requested":
         return PublicationOutcome(published=False)
-    number = event.pull_request or _resolve_pull_request(port, event.workflow_head_sha)
+    number = event.pull_request
     if number is None:
         return PublicationOutcome(published=False)
     pull = _pull_request(port, number)
@@ -375,17 +375,6 @@ def _pull_request(port: GitHubPort, number: int) -> PullRequestState:
         JSON.string(head.get("sha"), "pull request head SHA"),
         JSON.string(base.get("sha"), "pull request base SHA"),
     )
-
-
-def _resolve_pull_request(port: GitHubPort, head_sha: str) -> int | None:
-    pulls = JSON.array(port.request("GET", f"/commits/{head_sha}/pulls"), "commit pull requests")
-    numbers: list[int] = []
-    for value in pulls:
-        pull = JSON.object(value, "commit pull request")
-        number = JSON.optional_integer(pull.get("number"), "pull request number")
-        if number is not None:
-            numbers.append(number)
-    return max(numbers) if numbers else None
 
 
 def _is_latest_run(port: GitHubPort, event: WorkflowRunEvent, number: int) -> bool:
