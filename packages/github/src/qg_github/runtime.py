@@ -150,7 +150,10 @@ def main(arguments: Sequence[str] | None = None) -> int:
     if operation == ["reconcile"]:
         event = read_event_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
         branch = default_branch_for_event(os.environ, event, "schedule", "workflow_dispatch")
-        reconcile_open_pulls(HttpGitHubPort.from_environment(), branch)
+        sink = os.environ.get("GITHUB_STEP_SUMMARY")
+        reconcile_open_pulls(
+            HttpGitHubPort.from_environment(), branch, Path(sink) if sink else None
+        )
         return 0
     if operation == ["scheduled-command"]:
         event = read_event_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())

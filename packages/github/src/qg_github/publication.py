@@ -492,19 +492,19 @@ def reconcile_publication(
     pull: PullRequestState,
     *,
     is_current: Callable[[], bool],
-) -> None:
+) -> str:
     """Commit a single verified snapshot, once per completed attempt, without polling."""
     run = DashboardRun(event.id, event.attempt, pull.head_sha, event.url)
     existing = _existing_check(port, run.head_sha, f"quality-graph:{run.id}:{run.attempt}")
     if existing and existing.get("status") == "completed":
-        return
+        return "skipped | Attempt already completed | No action"
     graph = Graph.from_yaml(
         _repository_file(port, "qg.yaml", pull.base_sha),
         lambda path: _repository_file(port, path, pull.base_sha),
     )
     projected = pr_presentation_graph(graph)
     if projected is None:
-        return
+        return "skipped | No PR presentation | Check the base revision configuration"
     results = None
     if event.action == "completed":
         digest = compile_graph(graph).graph_digest
@@ -516,6 +516,8 @@ def reconcile_publication(
         model = live_dashboard(nodes, statuses, run, job_urls=_workflow_job_urls(selected, run))
     if is_current():
         _write_publication(port, projected, pull.number, model, results)
+        return "published | Current snapshot written | No action"
+    return "deferred | Snapshot changed before write | Wait for next reconciliation"
 
 
 def read_event_json(value: str) -> dict[str, JsonValue]:

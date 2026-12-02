@@ -296,7 +296,7 @@ def test_repeated_check_page_never_posts_a_duplicate() -> None:
     ],
 )
 def test_one_pr_failure_never_completes_its_check_or_masks_tick_failure(
-    monkeypatch: pytest.MonkeyPatch, failure: str, expected_error: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str, expected_error: str
 ) -> None:
     port = setup()
     set_response(port, OPEN, [{"number": 7}, {"number": 42}])
@@ -337,8 +337,13 @@ def test_one_pr_failure_never_completes_its_check_or_masks_tick_failure(
         return original(method, path, payload)
 
     monkeypatch.setattr(port, "request", request)
+    summary = tmp_path / "summary"
     with pytest.raises(RuntimeError) as raised:
-        reconcile_open_pulls(port, "main")
+        reconcile_open_pulls(port, "main", summary)
+    report = summary.read_text()
+    assert f"| #7 | {first_sha} | deferred |" in report
+    considered = 1 if failure == "throttled" else 2
+    assert f"Considered: {considered}; omitted rows: 0" in report
     assert str(raised.value) == expected_error
     writes = [payload for _, path, payload in port.requests if path == "/check-runs"]
     assert [(check["head_sha"], check["conclusion"]) for check in writes] == (
@@ -387,3 +392,19 @@ def test_throttle_reading_pr_graph_is_not_a_declaration_mismatch(
     with pytest.raises(GitHubError, match="rate limited"):
         reconcile_open_pulls(port, "main")
     assert all(method == "GET" for method, _, _ in port.requests)
+
+
+def test_summary_explains_empty_association_without_writes(tmp_path: Path) -> None:
+    port = setup()
+    set_response(port, "/actions/runs/10", RUN | {"pull_requests": []})
+    summary = tmp_path / "summary"
+    reconcile_open_pulls(port, "main", summary)
+    assert f"| #42 | {HEAD} | skipped | Empty pull_requests metadata" in summary.read_text()
+    assert all(method == "GET" for method, _, _ in port.requests)
+
+
+def test_unwritable_summary_preserves_reconciliation_error(tmp_path: Path) -> None:
+    port = setup()
+    set_response(port, "/pulls/42", PULL | {"head": None})
+    with pytest.raises(RuntimeError, match="Reconciliation failed for #42"):
+        reconcile_open_pulls(port, "main", tmp_path)
