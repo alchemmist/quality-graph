@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -47,6 +48,11 @@ class _Candidate:
     event: WorkflowRunEvent
 
 
+@dataclass
+class _Sample:
+    head: str = "—"
+
+
 SUMMARY_LIMIT = 100
 
 
@@ -59,9 +65,10 @@ def reconcile_open_pulls(port: GitHubPort, branch: str, summary: Path | None = N
         for item in paged(port, f"/pulls?state=open&base={quote(branch, safe='')}"):
             number = JSON.integer(item.get("number"), "pull request number")
             total += 1
-            row = "— | deferred | Reconciliation error | Inspect job logs before retrying"
+            sample = _Sample()
+            row = "deferred | Reconciliation error | Inspect job logs before retrying"
             try:
-                row = _reconcile_pull(port, branch, number)
+                row = _reconcile_pull(port, branch, number, sample)
             except GitHubError as error:
                 if error.throttled:
                     raise
@@ -72,59 +79,66 @@ def reconcile_open_pulls(port: GitHubPort, branch: str, summary: Path | None = N
                 failures.append(f"#{number}: {type(error).__name__}")
             finally:
                 if len(rows) < SUMMARY_LIMIT:
-                    rows.append(f"| #{number} | {row} |")
+                    rows.append(f"| #{number} | {sample.head} | {row} |")
     finally:
         if summary is not None:
-            with summary.open("a") as output:
-                output.write("\n## Reconciliation: open default-branch PRs\n\n")
-                output.write(
-                    "| PR | Head | Outcome | Reason | Next action |\n|---|---|---|---|---|\n"
-                )
-                output.write("\n".join(rows))
-                output.write(f"\n\nConsidered: {total}; omitted rows: {total - len(rows)}.\n")
+            try:
+                with summary.open("a") as output:
+                    output.write("\n## Reconciliation: open default-branch PRs\n\n")
+                    output.write(
+                        "| PR | Head | Outcome | Reason | Next action |\n|---|---|---|---|---|\n"
+                    )
+                    output.write("\n".join(rows))
+                    output.write(f"\n\nConsidered: {total}; omitted rows: {total - len(rows)}.\n")
+            except OSError:
+                logging.getLogger(__name__).exception("Unable to append reconciliation summary")
     if failures:
         message = "Reconciliation failed for " + ", ".join(failures)
         raise RuntimeError(message)
 
 
-def _reconcile_pull(port: GitHubPort, branch: str, number: int) -> str:
-    candidate = _candidate(port, branch, number)
+def _reconcile_pull(port: GitHubPort, branch: str, number: int, sample: _Sample) -> str:
+    candidate = _candidate(port, branch, number, sample)
     if isinstance(candidate, str):
         return candidate
-    outcome = reconcile_publication(
+    return reconcile_publication(
         port,
         candidate.event,
         candidate.pull,
         is_current=lambda: candidate == _candidate(port, branch, number),
     )
-    return f"{candidate.pull.head_sha} | {outcome}"
 
 
-def _candidate(port: GitHubPort, branch: str, number: int) -> _Candidate | str:
+def _candidate(
+    port: GitHubPort, branch: str, number: int, sample: _Sample | None = None
+) -> _Candidate | str:
     pull = port.request("GET", f"/pulls/{number}")
     if not isinstance(pull, dict) or pull.get("state") != "open" or pull.get("number") != number:
-        return "— | skipped | Not the expected open PR | Verify PR state"
-    base = JSON.object(pull.get("base"), "PR base")
+        return "skipped | Not the expected open PR | Verify PR state"
     head = JSON.object(pull.get("head"), "PR head")
     head_sha = JSON.string(head.get("sha"), "PR head SHA")
+    valid_head = SHA.fullmatch(head_sha)
+    if sample is not None and valid_head:
+        sample.head = head_sha
+    base = JSON.object(pull.get("base"), "PR base")
     base_sha = JSON.string(base.get("sha"), "PR base SHA")
-    if base.get("ref") != branch or not SHA.fullmatch(head_sha) or not SHA.fullmatch(base_sha):
-        display = head_sha if SHA.fullmatch(head_sha) else "—"
-        return f"{display} | skipped | Invalid base or head | Verify PR revisions"
+    if not valid_head or base.get("ref") != branch or not SHA.fullmatch(base_sha):
+        reason = "Invalid head revision" if not valid_head else "Invalid base revision or branch"
+        return f"skipped | {reason} | Verify PR revisions"
     state = PullRequestState(number, head_sha, base_sha)
     latest = _latest_head_run(port, head_sha)
     if latest is None:
-        return f"{head_sha} | deferred | No verifiable latest run | Check workflow runs and retry"
+        return "deferred | No verifiable latest run | Check workflow runs and retry"
     run = port.request("GET", f"/actions/runs/{latest[0]}")
     if not isinstance(run, dict) or (run.get("id"), run.get("run_attempt")) != latest:
-        return f"{head_sha} | deferred | Run attempt changed or unavailable | Retry reconciliation"
+        return "deferred | Run attempt changed or unavailable | Retry reconciliation"
     if not _matches_run(run, port.repository, state, branch):
         reason = (
             "Empty pull_requests metadata"
             if run.get("pull_requests") == []
             else "Run identity mismatch"
         )
-        return f"{head_sha} | skipped | {reason} | Inspect workflow and PR metadata"
+        return f"skipped | {reason} | Inspect workflow and PR metadata"
     event = WorkflowRunEvent.from_value({"action": run["status"], "workflow_run": run})
     return _Candidate(state, event)
 
