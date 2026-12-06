@@ -29,6 +29,7 @@ def revision_receipt(
     policy: AdmissionPolicy,
     workflow_ref: str,
     workflow_sha: str,
+    event_sha: str | None = None,
 ) -> dict[str, str]:
     """Consume runner metadata and GitHub's event file, never dispatch inputs."""
     if workflow_ref != f"refs/heads/{policy.default_branch}" or not _sha(workflow_sha):
@@ -64,6 +65,7 @@ def revision_receipt(
         or status.get("environment") != environment
         or not isinstance(sha, str)
         or not _sha(sha)
+        or sha != event_sha
     ):
         message = "deployment outside operational check policy"
         raise ValueError(message)
