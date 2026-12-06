@@ -48,7 +48,7 @@ def revision_receipt(
     status = payload.get("deployment_status")
     if not isinstance(deployment, dict) or not isinstance(status, dict):
         message = "missing deployment evidence"
-        raise ValueError(message)
+        raise TypeError(message)
     for record in (deployment, status):
         app = record.get("performed_via_github_app")
         app_id = app.get("id") if isinstance(app, dict) else None

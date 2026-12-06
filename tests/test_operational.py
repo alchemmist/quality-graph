@@ -47,7 +47,10 @@ def test_deployment_admission(failure: str) -> None:
         )
 
     if failure:
-        with pytest.raises(ValueError, match="untrusted|unexpected|missing|outside"):
+        with pytest.raises(
+            TypeError if failure == "missing" else ValueError,
+            match=r"untrusted|unexpected|missing|outside",
+        ):
             run()
     else:
         assert run()["deployed_sha"] == "2" * 40
