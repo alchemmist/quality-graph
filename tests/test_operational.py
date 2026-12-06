@@ -1,6 +1,6 @@
 import pytest
 
-from qg_github.operational import AdmissionPolicy, revision_receipt
+from qg_github.operational import AdmissionPolicy, RunnerRevision, revision_receipt
 
 
 @pytest.mark.parametrize("event", ["schedule", "workflow_dispatch", "pull_request", "push"])
@@ -10,8 +10,7 @@ def test_only_operational_events_can_issue_receipts(event: str) -> None:
             event=event,
             payload={"repository": {"full_name": "a/b"}, "inputs": {"sha": "spoof"}},
             policy=AdmissionPolicy("a/b", "main", frozenset(), frozenset()),
-            workflow_ref="refs/heads/main",
-            workflow_sha="1" * 40,
+            revision=RunnerRevision("refs/heads/main", "1" * 40),
         )
 
     if event in {"push", "pull_request"}:
@@ -61,9 +60,11 @@ def test_deployment_admission(failure: str, message: str) -> None:
                 frozenset() if failure == "allowlist" else frozenset({"production"}),
                 frozenset({8 if failure == "producer" else 9}),
             ),
-            workflow_ref="refs/pull/1/head" if failure == "ref" else "refs/heads/main",
-            workflow_sha="short" if failure == "workflow_sha" else "1" * 40,
-            event_sha="3" * 40 if failure == "event_sha" else sha,
+            revision=RunnerRevision(
+                workflow_ref="refs/pull/1/head" if failure == "ref" else "refs/heads/main",
+                workflow_sha="short" if failure == "workflow_sha" else "1" * 40,
+                event_sha="3" * 40 if failure == "event_sha" else sha,
+            ),
         )
 
     if failure:

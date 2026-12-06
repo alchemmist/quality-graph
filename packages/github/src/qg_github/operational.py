@@ -22,24 +22,37 @@ class AdmissionPolicy:
     app_ids: frozenset[int]
 
 
+@dataclass(frozen=True)
+class RunnerRevision:
+    """Trusted workflow ref/SHA and GITHUB_SHA from the runner, not user inputs."""
+
+    workflow_ref: str
+    workflow_sha: str
+    event_sha: str | None = None
+
+
 def revision_receipt(
     *,
     event: str,
     payload: Mapping[str, JsonValue],
     policy: AdmissionPolicy,
-    workflow_ref: str,
-    workflow_sha: str,
-    event_sha: str | None = None,
+    revision: RunnerRevision,
 ) -> dict[str, str]:
     """Consume runner metadata and GitHub's event file, never dispatch inputs."""
-    if workflow_ref != f"refs/heads/{policy.default_branch}" or not _sha(workflow_sha):
+    if revision.workflow_ref != f"refs/heads/{policy.default_branch}" or not _sha(
+        revision.workflow_sha
+    ):
         message = "untrusted workflow revision"
         raise ValueError(message)
     repo = payload.get("repository")
     if not isinstance(repo, dict) or repo.get("full_name") != policy.repository:
         message = "unexpected event repository"
         raise ValueError(message)
-    receipt = {"trigger": event, "declaration_sha": workflow_sha, "repository": policy.repository}
+    receipt = {
+        "trigger": event,
+        "declaration_sha": revision.workflow_sha,
+        "repository": policy.repository,
+    }
     if event in {"schedule", "workflow_dispatch"}:
         return receipt
     if event != "deployment_status":
@@ -65,7 +78,7 @@ def revision_receipt(
         or status.get("environment") != environment
         or not isinstance(sha, str)
         or not _sha(sha)
-        or sha != event_sha
+        or sha != revision.event_sha
     ):
         message = "deployment outside operational check policy"
         raise ValueError(message)
