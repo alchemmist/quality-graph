@@ -29,7 +29,7 @@ jobs:
       pull-requests: write  # Create and update the dashboard and apply labels on PRs.
     steps:
       - name: Publish trusted Quality Graph state
-        uses: alchemmist/quality-graph@4e24fc581b2e7b9357b62f5e76d60543f3266277
+        uses: alchemmist/quality-graph@4a7b6313a01ca192fd5a60b24cfbfb22820c062a
         with:
           operation: ${{ github.event.action == 'completed' && 'publish' || 'watch' }}
   command:
@@ -43,6 +43,6 @@ jobs:
       pull-requests: write  # Write command feedback and the approval ledger on PRs.
     steps:
       - name: Handle trusted Quality Graph command
-        uses: alchemmist/quality-graph@4e24fc581b2e7b9357b62f5e76d60543f3266277
+        uses: alchemmist/quality-graph@4a7b6313a01ca192fd5a60b24cfbfb22820c062a
         with:
           operation: command
