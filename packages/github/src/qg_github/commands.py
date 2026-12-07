@@ -169,8 +169,12 @@ def handle_command(
         _react(port, request.comment_id, "+1")
         return CommandOutcome(handled=True, authorized=True)
     context = _command_context(port, request.pull_request, admitted_pull)
-    if not _authorized(port, request.actor, context.graph.administrator_roles):
-        _react(port, request.comment_id, "confused")
+    if context is None or not _authorized(port, request.actor, context.graph.administrator_roles):
+        if context is None:
+            _reply(
+                port, request.pull_request, "Command not applied: no run for the current PR head."
+            )
+        _react(port, request.comment_id, "x" if context is None else "confused")
         return CommandOutcome(handled=True)
     targets = _command_targets(command, context)
     if isinstance(targets, str):
@@ -185,7 +189,10 @@ def handle_command(
         request.comment_id,
     )
     append_approval_record(port, request.pull_request, record)
-    if not context.pending_targets.intersection(targets):
+    run_path = f"/actions/runs/{context.run_id}"
+    if not context.pending_targets.intersection(targets) or (
+        JSON.object(port.request("GET", run_path), "workflow run").get("status") == "completed"
+    ):
         port.request("POST", f"/actions/runs/{context.run_id}/rerun-failed-jobs")
     _react(port, request.comment_id, "hooray")
     return CommandOutcome(handled=True, authorized=True, changed=True)
@@ -251,7 +258,7 @@ def _status_body(port: GitHubPort, number: int, admitted_pull: dict[str, JsonVal
 # pragma: no mutate start
 def _command_context(
     port: GitHubPort, number: int, admitted_pull: dict[str, JsonValue] | None = None
-) -> CommandContext:
+) -> CommandContext | None:
     pull = admitted_pull or JSON.object(port.request("GET", f"/pulls/{number}"), "pull request")
     head = JSON.object(pull.get("head"), "pull request head")
     base = JSON.object(pull.get("base"), "pull request base")
@@ -259,8 +266,7 @@ def _command_context(
     base_sha = JSON.string(base.get("sha"), "pull request base SHA")
     run = _latest_run(port, number, head_sha=head_sha)
     if run is None:
-        message = f"no Quality Graph workflow run found for PR #{number}"
-        raise ValueError(message)
+        return None
     run_id = JSON.integer(run.get("id"), "workflow run id")
     base_graph = _base_graph(port, base_sha)
     graph, results = _run_results(port, number, head_sha, base_graph, run)

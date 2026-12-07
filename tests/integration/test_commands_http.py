@@ -173,6 +173,7 @@ def test_informational_commands_reply_without_repository_mutation(
 ) -> None:
     fake_github.reset(
         {
+            "workflow_runs": [{"id": 10, "head_sha": "b" * 40, "pull_requests": [{"number": 42}]}],
             "comments": [
                 {
                     "id": 10,
@@ -180,7 +181,7 @@ def test_informational_commands_reply_without_repository_mutation(
                     "body": body,
                     "user": {"login": "contributor"},
                 }
-            ]
+            ],
         }
     )
 
