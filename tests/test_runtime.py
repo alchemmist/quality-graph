@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from qg_github.commands import CommandOutcome
 from qg_github.github import MemoryGitHubPort
 from qg_github.publication import PublicationOutcome
 from qg_github.runtime import (
@@ -211,8 +212,16 @@ def test_runtime_main_dispatches_publication(
     assert observed == [port, {}]
 
     observed.clear()
-    monkeypatch.setattr("qg_github.runtime.handle_command", publish)
+
+    def command(selected: object, event_value: object) -> CommandOutcome:
+        observed.extend((selected, event_value))
+        return CommandOutcome(
+            handled=True, authorized=True, changed=True, recovery_run=10, recovery_titles=("Lint",)
+        )
+
+    monkeypatch.setattr("qg_github.runtime.handle_command", command)
     assert main(["command"]) == 0
+    assert 'recovery-titles=["Lint"]' in Path(values["GITHUB_OUTPUT"]).read_text()
     assert observed == [port, {}]
 
 

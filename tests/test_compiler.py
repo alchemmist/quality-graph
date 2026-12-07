@@ -482,7 +482,8 @@ def test_scheduled_publication_only_replaces_base_publisher(source: str) -> None
     assert generated["on"]["workflow_dispatch"] == {}
     assert "github.event.repository.default_branch" in generated["jobs"]["publish"]["if"]
     assert generated["permissions"] == {}
-    for job in generated["jobs"].values():
+    assert generated["jobs"]["recover"]["permissions"] == {"actions": "write"}
+    for job in (generated["jobs"]["publish"], generated["jobs"]["command"]):
         assert len(job["steps"]) == 1
         assert job["permissions"]["pull-requests"] == "write"
     if source == GRAPH:

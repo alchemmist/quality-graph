@@ -891,6 +891,7 @@ def _publication_yaml(configuration: _GitHubConfiguration) -> str:
         else "publisher.yaml.in"
     )
     template = resource_files("qg_github").joinpath(filename).read_text(encoding="utf-8")
+    template += resource_files("qg_github").joinpath("recovery.yaml.in").read_text(encoding="utf-8")
     return GENERATED_HEADER + template.replace("@PUBLISHER_ACTION@", configuration.publisher_action)
 
 

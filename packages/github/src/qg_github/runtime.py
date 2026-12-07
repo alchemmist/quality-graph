@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, cast
 
 from qg_github.annotations import escape_data, publish_annotations
 from qg_github.approvals import approval_ledger
+from qg_github.commands import CommandOutcome
 from qg_github.commands import dispatch_pr_command as handle_command
 from qg_github.github import HttpGitHubPort
 from qg_github.publication import (
@@ -184,14 +185,24 @@ def main(arguments: Sequence[str] | None = None) -> int:
     elif operation == ["scheduled-command"]:
         event = read_event_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
         branch = default_branch_for_event(os.environ, event, "issue_comment")
-        handle_command(HttpGitHubPort.from_environment(), event, default_branch=branch)
+        _command_outputs(
+            handle_command(HttpGitHubPort.from_environment(), event, default_branch=branch)
+        )
     elif operation == ["command"]:
         event = read_event_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-        handle_command(HttpGitHubPort.from_environment(), event)
+        _command_outputs(handle_command(HttpGitHubPort.from_environment(), event))
     else:
         message = f"Unsupported Quality Graph runtime operation: {' '.join(operation)}"
         raise SystemExit(message)
     return 0
+
+
+def _command_outputs(outcome: CommandOutcome) -> None:
+    if outcome.recovery_run:
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+            output.write(
+                f"recovery-run={outcome.recovery_run}\nrecovery-titles={json.dumps(outcome.recovery_titles)}\n"
+            )
 
 
 def entrypoint(arguments: Sequence[str] | None = None) -> int:

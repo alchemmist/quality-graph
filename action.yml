@@ -60,6 +60,12 @@ inputs:
     required: false
     default: "false"
 outputs:
+  recovery-run:
+    description: Run awaiting removal recovery
+    value: ${{ steps.runtime.outputs.recovery-run }}
+  recovery-titles:
+    description: Removed node titles as JSON
+    value: ${{ steps.runtime.outputs.recovery-titles }}
   avoid:
     description: Whether an active whole-node approval exists
     value: ${{ steps.runtime.outputs.avoid }}

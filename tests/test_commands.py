@@ -546,7 +546,7 @@ def test_pending_node_approval_records_without_rerunning_active_workflow(
     assert any("rerun" in path for _, path, _ in port.requests) is completed
 
 
-def test_removing_pending_approval_waits_before_full_rerun(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_removing_pending_approval_defers_recovery_without_blocking() -> None:
     port = MemoryGitHubPort()
     configure_context(
         port,
@@ -561,8 +561,12 @@ def test_removing_pending_approval_waits_before_full_rerun(monkeypatch: pytest.M
     port.enqueue("POST", run + "/rerun", None)
     port.enqueue("POST", "/issues/comments/10/reactions", None, None)
     port.enqueue("POST", "/issues/42/comments", {"id": 200})
-    waits = []
-    monkeypatch.setattr("qg_github.commands.time.sleep", waits.append)
-    assert handle_command(port, direct_event("/qg remove-ignore format")).changed
-    assert waits == [30]
-    assert ("POST", run + "/rerun", None) in port.requests
+    outcome = handle_command(port, direct_event("/qg remove-ignore format"))
+    assert outcome == CommandOutcome(
+        handled=True,
+        authorized=True,
+        changed=True,
+        recovery_run=100,
+        recovery_titles=("Formatting",),
+    )
+    assert ("POST", run + "/rerun", None) not in port.requests
