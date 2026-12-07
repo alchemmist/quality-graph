@@ -30,8 +30,8 @@ from qg_github.labels import parse_label_state, reconcile_labels
 from qg_github.presentation import pr_presentation_graph
 from quality_graph_core.graph import Graph
 from quality_graph_core.json_values import JSON
-from quality_graph_core.policy import effective_graph
-from quality_graph_core.result import JsonValue, Provenance, ResultStatus
+from quality_graph_core.policy import ApprovalTarget, effective_graph
+from quality_graph_core.result import ControlKind, FailureKind, JsonValue, Provenance, ResultStatus
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -303,6 +303,27 @@ def _workflow_job_status(job: Mapping[str, JsonValue]) -> ResultStatus:
     return ResultStatus.FAILED
 
 
+def _skipped_command(job: Mapping[str, JsonValue], title: str) -> bool:
+    steps = job.get("steps")
+    if job.get("conclusion") != "success" or not isinstance(steps, list):
+        return False
+    outcomes = [step for step in steps if isinstance(step, dict)]
+    gates = [
+        i for i, step in enumerate(outcomes) if step.get("name") == "Check pending node approval"
+    ]
+    collectors = [
+        i for i, step in enumerate(outcomes) if step.get("name") == f"Collect {title} result"
+    ]
+    if len(gates) != 1 or len(collectors) != 1:
+        return False
+    commands = outcomes[gates[0] + 1 : collectors[0]]
+    return (
+        outcomes[gates[0]].get("conclusion") == "success"
+        and bool(commands)
+        and all(step.get("conclusion") == "skipped" for step in commands)
+    )
+
+
 def _completed_dashboard(
     port: GitHubPort,
     graph: Graph,
@@ -321,6 +342,7 @@ def _completed_dashboard(
         {node.id: node.operation_id for node in graph.nodes if node.operation_id is not None},
         run_attempt=run.attempt,
     )
+    permitted = {node.id for node in graph.nodes if node.policy.approvals.node}
     try:
         graph, results = read_pr_results(port, graph, expectation)
     except ArtifactError as error:
@@ -340,7 +362,6 @@ def _completed_dashboard(
             None,
         )
     approvals = approval_ledger(port, pull.number)
-    effective = effective_graph(graph, results, approvals)
     nodes = tuple(DashboardNode(node.id, node.title) for node in graph.nodes)
     selected = _workflow_node_jobs(
         nodes,
@@ -352,9 +373,41 @@ def _completed_dashboard(
             if isinstance(result.provenance, Provenance)
         },
     )
+    for key, result in results.items():
+        if result.status is ResultStatus.SKIPPED:
+            authorized = (
+                key in permitted
+                and ApprovalTarget(ControlKind.NODE, key) in approvals
+                and _skipped_command(selected.get(key, {}), result.title)
+            )
+            note = (
+                "Command not executed: authorized whole-node ignore."
+                if authorized
+                else "No active authorized skip; a real result is required."
+            )
+            results[key] = replace(
+                result,
+                notes=(note,),
+                status=ResultStatus.SKIPPED if authorized else ResultStatus.FAILED,
+                failure_kind=None if authorized else FailureKind.PROTOCOL,
+            )
+    effective = effective_graph(graph, results, approvals)
     model = final_dashboard(
         graph, effective.results, run, job_urls=_workflow_job_urls(selected, run)
     )
+    avoided = [key for key, result in results.items() if result.status is ResultStatus.SKIPPED]
+    ran = [
+        key
+        for key, result in effective.results.items()
+        if result.status is ResultStatus.SKIPPED and key not in avoided
+    ]
+    messages = []
+    if avoided:
+        messages.append("Authorized execution skip: " + ", ".join(avoided) + ".")
+    if ran:
+        messages.append("Result ignored; execution was not avoided: " + ", ".join(ran) + ".")
+    if messages:
+        model = replace(model, message=" ".join(messages))
     missing = {node.id for node in graph.nodes} - results.keys()
     if missing:
         model = replace(

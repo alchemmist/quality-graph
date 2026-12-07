@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from qg_github.annotations import escape_data, publish_annotations
+from qg_github.approvals import approval_ledger
 from qg_github.commands import dispatch_pr_command as handle_command
 from qg_github.github import HttpGitHubPort
 from qg_github.publication import (
@@ -23,8 +24,16 @@ from qg_github.reporting import append_job_summary
 from quality_graph_core.adapters import AdapterContext
 from quality_graph_core.collection import collect_report
 from quality_graph_core.graph import AdapterKind, ApprovalPolicy, LuaAdapter
-from quality_graph_core.policy import policy_controls
-from quality_graph_core.result import FailureKind, JsonValue, Provenance, Result, ResultStatus
+from quality_graph_core.json_values import JSON
+from quality_graph_core.policy import ApprovalTarget, policy_controls
+from quality_graph_core.result import (
+    ControlKind,
+    FailureKind,
+    JsonValue,
+    Provenance,
+    Result,
+    ResultStatus,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -134,38 +143,55 @@ def publish_collection(request: CollectionRequest, result: Result) -> int:
 def main(arguments: Sequence[str] | None = None) -> int:
     """Run one generated-workflow runtime operation."""
     operation = list(arguments if arguments is not None else sys.argv[1:])
-    if operation == ["collect"]:
+    if operation == ["approval-gate"]:
+        event = _read_event(Path(os.environ["GITHUB_EVENT_PATH"]))
+        approvals = approval_ledger(
+            HttpGitHubPort.from_environment(),
+            JSON.integer(event.get("number"), "pull request number"),
+        )
+        avoid = ApprovalTarget(ControlKind.NODE, os.environ["QG_NODE_ID"]) in approvals
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+            output.write(f"avoid={str(avoid).lower()}\n")
+    elif operation == ["collect"]:
         event = _read_event(Path(os.environ["GITHUB_EVENT_PATH"]))
         request = CollectionRequest.from_environment(os.environ, event)
-        publish_collection(request, collect(request))
-        return 0
-    if operation == ["publish"]:
+        context = request.context
+        result = (
+            Result(
+                context.node_id,
+                context.title,
+                ResultStatus.SKIPPED,
+                context.provenance,
+                summary="Command not executed: whole-node approval.",
+            )
+            if os.environ.get("QG_EXECUTION_AVOIDED") == "true"
+            else collect(request)
+        )
+        publish_collection(request, result)
+    elif operation == ["publish"]:
         event = read_event_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
         publish_workflow_run(HttpGitHubPort.from_environment(), event)
-        return 0
-    if operation == ["watch"]:
+    elif operation == ["watch"]:
         event = read_event_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
         watch_workflow_run(HttpGitHubPort.from_environment(), event)
-        return 0
-    if operation == ["reconcile"]:
+    elif operation == ["reconcile"]:
         event = read_event_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
         branch = default_branch_for_event(os.environ, event, "schedule", "workflow_dispatch")
         sink = os.environ.get("GITHUB_STEP_SUMMARY")
         reconcile_open_pulls(
             HttpGitHubPort.from_environment(), branch, Path(sink) if sink else None
         )
-        return 0
-    if operation == ["scheduled-command"]:
+    elif operation == ["scheduled-command"]:
         event = read_event_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
         branch = default_branch_for_event(os.environ, event, "issue_comment")
         handle_command(HttpGitHubPort.from_environment(), event, default_branch=branch)
-        return 0
-    if operation == ["command"]:
+    elif operation == ["command"]:
         event = read_event_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
         handle_command(HttpGitHubPort.from_environment(), event)
-        return 0
-    message = f"Unsupported Quality Graph runtime operation: {' '.join(operation)}"
-    raise SystemExit(message)
+    else:
+        message = f"Unsupported Quality Graph runtime operation: {' '.join(operation)}"
+        raise SystemExit(message)
+    return 0
 
 
 def entrypoint(arguments: Sequence[str] | None = None) -> int:

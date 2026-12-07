@@ -262,6 +262,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -273,12 +274,21 @@ jobs:
           cache-dependency-glob: uv.lock
       - name: Install locked dependencies
         run: uv sync --locked --all-groups --all-packages
+      - name: Check pending node approval
+        id: quality-gate
+        if: github.event_name == 'pull_request'
+        uses: alchemmist/quality-graph@4e24fc581b2e7b9357b62f5e76d60543f3266277
+        continue-on-error: true
+        with:
+          operation: approval-gate
+          node-id: object-annotations
       - run: 'uv run --locked --all-packages python scripts/check_report.py \
 
           --output reports/object-annotations.json -- make python-object-annotations'
         name: Run Python object annotation gate
         id: quality-command
         continue-on-error: true
+        if: steps.quality-gate.outputs.avoid != 'true'
       - name: Collect Python object annotation gate result
         id: quality-result
         if: always()
@@ -297,6 +307,7 @@ jobs:
           flow-id: pull-request
           operation-id: object-annotations
           presentation: github-pr
+          execution-avoided: ${{ steps.quality-gate.outputs.avoid }}
       - name: Upload Python object annotation gate result
         if: always()
         uses: actions/upload-artifact@v7

@@ -20,7 +20,7 @@ from qg_github.presentation import pr_presentation_graph
 from quality_graph_core.graph import Graph
 from quality_graph_core.json_values import JSON
 from quality_graph_core.policy import ApprovalTarget, EffectiveGraph, effective_graph
-from quality_graph_core.result import ControlKind, JsonValue, Result
+from quality_graph_core.result import ControlKind, JsonValue, Result, ResultStatus
 
 COMMAND_RE = re.compile(
     r"^/qg(?:\s+(help|status|ignore|remove-ignore|ignore-file|remove-ignore-file)"
@@ -193,7 +193,13 @@ def handle_command(
     if not context.pending_targets.intersection(targets) or (
         JSON.object(port.request("GET", run_path), "workflow run").get("status") == "completed"
     ):
-        port.request("POST", f"/actions/runs/{context.run_id}/rerun-failed-jobs")
+        rerun_all = not record.add and any(
+            target.kind is ControlKind.NODE
+            and target.target in context.state.results
+            and context.state.results[target.target].status is ResultStatus.SKIPPED
+            for target in targets
+        )
+        port.request("POST", f"{run_path}/" + ("rerun" if rerun_all else "rerun-failed-jobs"))
     _react(port, request.comment_id, "hooray")
     return CommandOutcome(handled=True, authorized=True, changed=True)
 
