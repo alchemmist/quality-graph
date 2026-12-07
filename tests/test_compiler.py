@@ -510,3 +510,11 @@ def test_repository_flows_match_checked_in_workflows() -> None:
     for item in project.files:
         if item.path.suffix == ".yml":
             assert item.content == (root / item.path).read_text(), str(item.path)
+
+
+def test_approval_evidence_names_are_reserved_in_setup() -> None:
+    source = MAXIMAL_GRAPH.replace("name: Checkout", "name: Collect Lint result")
+    workflow = yaml.safe_load(compile_graph(Graph.from_yaml(source)).files[0].content)
+    names = [step.get("name") for step in workflow["jobs"]["lint"]["steps"]]
+    assert names.count("Collect Lint result") == 1
+    assert "User step: Collect Lint result" in names

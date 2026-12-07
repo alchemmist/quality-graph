@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import re
+import time
 import urllib.parse
 from dataclasses import dataclass
 from enum import StrEnum
@@ -190,18 +191,30 @@ def handle_command(
     )
     append_approval_record(port, request.pull_request, record)
     run_path = f"/actions/runs/{context.run_id}"
-    if not context.pending_targets.intersection(targets) or (
-        JSON.object(port.request("GET", run_path), "workflow run").get("status") == "completed"
-    ):
-        rerun_all = not record.add and any(
+    pending = context.pending_targets.intersection(targets)
+    if not record.add and (
+        pending
+        or any(
             target.kind is ControlKind.NODE
             and target.target in context.state.results
             and context.state.results[target.target].status is ResultStatus.SKIPPED
             for target in targets
         )
-        port.request("POST", f"{run_path}/" + ("rerun" if rerun_all else "rerun-failed-jobs"))
+    ):
+        _rerun_after_completion(port, run_path)
+    elif (
+        not pending
+        or JSON.object(port.request("GET", run_path), "workflow run").get("status") == "completed"
+    ):
+        port.request("POST", f"{run_path}/rerun-failed-jobs")
     _react(port, request.comment_id, "hooray")
     return CommandOutcome(handled=True, authorized=True, changed=True)
+
+
+def _rerun_after_completion(port: GitHubPort, run_path: str) -> None:
+    while JSON.object(port.request("GET", run_path), "workflow run").get("status") != "completed":
+        time.sleep(30)
+    port.request("POST", f"{run_path}/rerun")
 
 
 def dispatch_pr_command(

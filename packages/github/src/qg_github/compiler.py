@@ -727,6 +727,13 @@ class _ExecutionContext:
     flow: Flow | None
 
 
+def _reserve_evidence_names(steps: tuple[dict[str, JsonValue], ...], title: str) -> None:
+    reserved = {"Check pending node approval", f"Collect {title} result"}
+    for step in steps:
+        if isinstance(name := step.get("name"), str) and name in reserved:
+            step["name"] = f"User step: {name}"
+
+
 def _execution_job(
     node: Node, profile: Profile, context: _ExecutionContext
 ) -> dict[str, JsonValue]:
@@ -776,6 +783,7 @@ def _execution_job(
         and node.policy.approvals.node
         and (flow is None or flow.presentation == "github-pr")
     ):
+        _reserve_evidence_names((*steps, *commands), node.title)
         steps.append(
             {
                 "name": "Check pending node approval",

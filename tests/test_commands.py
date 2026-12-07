@@ -544,3 +544,25 @@ def test_pending_node_approval_records_without_rerunning_active_workflow(
     assert ("separate commands" if mixed else "approved `node:format`") in reply["body"]
     assert port.requests[-1][2] == {"content": "x" if mixed else "hooray"}
     assert any("rerun" in path for _, path, _ in port.requests) is completed
+
+
+def test_removing_pending_approval_waits_before_full_rerun(monkeypatch: pytest.MonkeyPatch) -> None:
+    port = MemoryGitHubPort()
+    configure_context(
+        port,
+        source=GRAPH.replace(
+            "run: make fmt-check",
+            "run: make fmt-check\n    policy:\n      approvals:\n        node: true",
+        ),
+    )
+    port.responses["GET", RUNS_PATH][0]["workflow_runs"][0]["status"] = "in_progress"
+    run = "/actions/runs/100"
+    port.enqueue("GET", run, {"status": "in_progress"}, {"status": "completed"})
+    port.enqueue("POST", run + "/rerun", None)
+    port.enqueue("POST", "/issues/comments/10/reactions", None, None)
+    port.enqueue("POST", "/issues/42/comments", {"id": 200})
+    waits = []
+    monkeypatch.setattr("qg_github.commands.time.sleep", waits.append)
+    assert handle_command(port, direct_event("/qg remove-ignore format")).changed
+    assert waits == [30]
+    assert ("POST", run + "/rerun", None) in port.requests
