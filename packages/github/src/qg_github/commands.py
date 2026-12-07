@@ -237,7 +237,7 @@ def _status_body(port: GitHubPort, number: int, admitted_pull: dict[str, JsonVal
         return summary + "Final result admission is pending." + link
     base_sha = JSON.string(JSON.object(pull.get("base"), "base").get("sha"), "base SHA")
     try:
-        graph, results = _run_results(port, number, head_sha, base_sha, run)
+        graph, results = _run_results(port, number, head_sha, _base_graph(port, base_sha), run)
     except (ArtifactError, GitHubError):
         return (
             summary + "Result admission incomplete: artifact evidence could not be verified." + link
@@ -264,7 +264,7 @@ def _command_context(
         raise ValueError(message)
     run_id = JSON.integer(run.get("id"), "workflow run id")
     base_graph = _base_graph(port, base_sha)
-    graph, results = _run_results(port, number, head_sha, base_sha, run, base_graph)
+    graph, results = _run_results(port, number, head_sha, base_graph, run)
     active = run.get("status") in ("requested", "waiting", "pending", "queued", "in_progress")
     trusted = pr_presentation_graph(base_graph)
     pending = frozenset(
@@ -290,11 +290,9 @@ def _run_results(
     port: GitHubPort,
     number: int,
     head_sha: str,
-    base_sha: str,
+    graph: Graph,
     run: dict[str, JsonValue],
-    base_graph: Graph | None = None,
 ) -> tuple[Graph, dict[str, Result]]:
-    graph = base_graph or _base_graph(port, base_sha)
     compiled = compile_graph(graph)
     projected = pr_presentation_graph(graph)
     if projected is None:
