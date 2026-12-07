@@ -491,3 +491,28 @@ def test_status_handles_unverifiable_attempt_or_download(
     body = port.requests[-2][2]["body"]
     assert "Result admission incomplete" in body
     assert ("no verified attempt" in body) == missing_attempt
+
+
+def test_pending_node_approval_records_without_rerunning_active_workflow() -> None:
+    port = MemoryGitHubPort()
+    source = GRAPH.replace(
+        "run: make fmt-check",
+        "run: make fmt-check\n    policy:\n      approvals:\n        node: true",
+    )
+    configure_context(port, source=source)
+    port.responses["GET", RUNS_PATH] = [
+        {
+            "workflow_runs": [
+                {
+                    "id": 100,
+                    "status": "in_progress",
+                    "head_sha": "a" * 40,
+                    "pull_requests": [{"number": 42}],
+                }
+            ]
+        }
+    ]
+    port.enqueue("POST", "/issues/comments/10/reactions", None, None)
+    port.enqueue("POST", "/issues/42/comments", {"id": 200})
+    assert handle_command(port, direct_event("/qg ignore format")).changed
+    assert not any("rerun" in path for _, path, _ in port.requests)
