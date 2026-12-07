@@ -435,9 +435,15 @@ def test_pending_ignore_avoids_command_and_publishes_verified_skip(
         assert handle_command(port, command).changed
         assert selected.reruns == [10]
         assert publish_workflow_run(port, workflow_event()).status is ResultStatus.FAILED
-        original = state(source)
-        selected.downloads[2] = original.downloads[2]
-        selected.run_artifacts[10] = original.artifacts
+
+
+def test_completed_node_approval_reports_that_execution_was_not_avoided() -> None:
+    source = GRAPH.replace("files: true", "node: true")
+    selected = state(source)
+    selected.workflow_runs[0]["status"] = "completed"
+    command = command_event()
+    with FakeGitHubServer(selected) as scenario:
+        port = HttpGitHubPort("owner/repository", "token", base_url=scenario.base_url)
         command["comment"]["body"] = "/qg ignore lint"
         assert handle_command(port, command).changed
         assert publish_workflow_run(port, workflow_event()).status is ResultStatus.PASSED
