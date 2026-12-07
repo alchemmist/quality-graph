@@ -386,6 +386,8 @@ def test_pending_ignore_avoids_command_and_publishes_verified_skip(
             "GITHUB_RUN_ID": "10",
             "GITHUB_RUN_ATTEMPT": "1",
             "QG_GRAPH_DIGEST": graph.graph_digest,
+            "QG_FLOW_ID": "",
+            "QG_OPERATION_ID": "",
         }
         Path(values["GITHUB_EVENT_PATH"]).write_text(
             json.dumps({"number": 42, "pull_request": {"number": 42, "head": {"sha": "a" * 40}}})
