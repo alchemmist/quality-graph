@@ -81,6 +81,7 @@ class CommandContext:
     graph: Graph
     run_id: int
     state: EffectiveGraph
+    pending_targets: frozenset[ApprovalTarget]
 
 
 def parse_command(value: str) -> Command | None:
@@ -168,8 +169,12 @@ def handle_command(
         _react(port, request.comment_id, "+1")
         return CommandOutcome(handled=True, authorized=True)
     context = _command_context(port, request.pull_request, admitted_pull)
-    if not _authorized(port, request.actor, context.graph.administrator_roles):
-        _react(port, request.comment_id, "confused")
+    if context is None or not _authorized(port, request.actor, context.graph.administrator_roles):
+        if context is None:
+            _reply(
+                port, request.pull_request, "Command not applied: no run for the current PR head."
+            )
+        _react(port, request.comment_id, "x" if context is None else "confused")
         return CommandOutcome(handled=True)
     targets = _command_targets(command, context)
     if isinstance(targets, str):
@@ -184,7 +189,11 @@ def handle_command(
         request.comment_id,
     )
     append_approval_record(port, request.pull_request, record)
-    port.request("POST", f"/actions/runs/{context.run_id}/rerun-failed-jobs")
+    run_path = f"/actions/runs/{context.run_id}"
+    if not context.pending_targets.intersection(targets) or (
+        JSON.object(port.request("GET", run_path), "workflow run").get("status") == "completed"
+    ):
+        port.request("POST", f"/actions/runs/{context.run_id}/rerun-failed-jobs")
     _react(port, request.comment_id, "hooray")
     return CommandOutcome(handled=True, authorized=True, changed=True)
 
@@ -234,7 +243,7 @@ def _status_body(port: GitHubPort, number: int, admitted_pull: dict[str, JsonVal
         return summary + "Final result admission is pending." + link
     base_sha = JSON.string(JSON.object(pull.get("base"), "base").get("sha"), "base SHA")
     try:
-        graph, results = _run_results(port, number, head_sha, base_sha, run)
+        graph, results = _run_results(port, number, head_sha, _base_graph(port, base_sha), run)
     except (ArtifactError, GitHubError):
         return (
             summary + "Result admission incomplete: artifact evidence could not be verified." + link
@@ -249,29 +258,43 @@ def _status_body(port: GitHubPort, number: int, admitted_pull: dict[str, JsonVal
 # pragma: no mutate start
 def _command_context(
     port: GitHubPort, number: int, admitted_pull: dict[str, JsonValue] | None = None
-) -> CommandContext:
+) -> CommandContext | None:
     pull = admitted_pull or JSON.object(port.request("GET", f"/pulls/{number}"), "pull request")
     head = JSON.object(pull.get("head"), "pull request head")
     base = JSON.object(pull.get("base"), "pull request base")
     head_sha = JSON.string(head.get("sha"), "pull request head SHA")
     base_sha = JSON.string(base.get("sha"), "pull request base SHA")
-    run = _latest_run(port, number)
+    run = _latest_run(port, number, head_sha=head_sha)
     if run is None:
-        message = f"no Quality Graph workflow run found for PR #{number}"
-        raise ValueError(message)
+        return None
     run_id = JSON.integer(run.get("id"), "workflow run id")
-    graph, results = _run_results(port, number, head_sha, base_sha, run)
+    base_graph = _base_graph(port, base_sha)
+    graph, results = _run_results(port, number, head_sha, base_graph, run)
+    active = run.get("status") in ("requested", "waiting", "pending", "queued", "in_progress")
+    trusted = pr_presentation_graph(base_graph)
+    pending = frozenset(
+        ApprovalTarget(ControlKind.NODE, node.id)
+        for node in (trusted.nodes if trusted else ())
+        if node.policy.approvals.node and node.id not in results and active
+    )
     state = effective_graph(graph, results, set())
-    return CommandContext(graph, run_id, state)
+    return CommandContext(graph, run_id, state, pending)
 
 
-def _run_results(
-    port: GitHubPort, number: int, head_sha: str, base_sha: str, run: dict[str, JsonValue]
-) -> tuple[Graph, dict[str, Result]]:
-    graph = Graph.from_yaml(
+def _base_graph(port: GitHubPort, base_sha: str) -> Graph:
+    return Graph.from_yaml(
         _repository_file(port, "qg.yaml", base_sha),
         lambda path: _repository_file(port, path, base_sha),
     )
+
+
+def _run_results(
+    port: GitHubPort,
+    number: int,
+    head_sha: str,
+    graph: Graph,
+    run: dict[str, JsonValue],
+) -> tuple[Graph, dict[str, Result]]:
     compiled = compile_graph(graph)
     projected = pr_presentation_graph(graph)
     if projected is None:
@@ -348,11 +371,18 @@ def _command_targets(
                 ApprovalTarget(ControlKind.NODE, argument),
             )
         selected = next(
-            (candidate for candidate in candidates if candidate in context.state.targets), None
+            (
+                candidate
+                for candidate in candidates
+                if candidate in context.state.targets or candidate in context.pending_targets
+            ),
+            None,
         )
         if selected is None:
             return _rejection_message(context, candidates)
         targets.append(selected)
+    if context.pending_targets.intersection(targets) and set(targets) - context.pending_targets:
+        return "Submit pending-node and result-level approvals as separate commands."
     return tuple(dict.fromkeys(targets))
 
 

@@ -85,7 +85,16 @@ def configure_context(
     port.enqueue(
         "GET",
         RUNS_PATH,
-        {"workflow_runs": [{"id": 100, "run_attempt": 1, "pull_requests": [{"number": 42}]}]},
+        {
+            "workflow_runs": [
+                {
+                    "id": 100,
+                    "head_sha": "a" * 40,
+                    "run_attempt": 1,
+                    "pull_requests": [{"number": 42}],
+                }
+            ]
+        },
     )
     archive = result_archive(attempt=attempt, source=source)
     port.enqueue(
@@ -324,9 +333,15 @@ def test_command_context_rejects_missing_run_and_future_artifact_attempt() -> No
         f"/contents/qg.yaml?ref={'d' * 40}",
         {"content": content},
     )
-    missing.enqueue("GET", RUNS_PATH, {"workflow_runs": []})
-    with pytest.raises(ValueError, match="no Quality Graph workflow run"):
-        handle_command(missing, direct_event())
+    missing.enqueue(
+        "GET",
+        RUNS_PATH,
+        {"workflow_runs": [{"id": 99, "head_sha": "b" * 40, "pull_requests": [{"number": 42}]}]},
+    )
+    missing.enqueue("POST", "/issues/42/comments", None)
+    missing.enqueue("POST", "/issues/comments/10/reactions", None)
+    assert handle_command(missing, direct_event()) == CommandOutcome(handled=True)
+    assert "Command not applied" in missing.requests[-2][2]["body"]
 
     malformed = MemoryGitHubPort()
     malformed.enqueue(
@@ -491,3 +506,41 @@ def test_status_handles_unverifiable_attempt_or_download(
     body = port.requests[-2][2]["body"]
     assert "Result admission incomplete" in body
     assert ("no verified attempt" in body) == missing_attempt
+
+
+@pytest.mark.parametrize(("mixed", "completed"), [(False, False), (False, True), (True, False)])
+def test_pending_node_approval_records_without_rerunning_active_workflow(
+    *, mixed: bool, completed: bool
+) -> None:
+    port = MemoryGitHubPort()
+    source = GRAPH.replace(
+        "run: make fmt-check",
+        "run: make fmt-check\n    policy:\n      approvals:\n        node: true",
+    )
+    configure_context(port, source=source)
+    port.responses["GET", RUNS_PATH] = [
+        {
+            "workflow_runs": [
+                {
+                    "id": 100,
+                    "status": "in_progress",
+                    "head_sha": "a" * 40,
+                    "pull_requests": [{"number": 42}],
+                }
+            ]
+        }
+    ]
+    port.enqueue("POST", "/issues/comments/10/reactions", None, None)
+    port.enqueue("POST", "/issues/42/comments", {"id": 200})
+    port.enqueue(
+        "GET", "/actions/runs/100", {"status": "completed" if completed else "in_progress"}
+    )
+    if completed:
+        port.enqueue("POST", "/actions/runs/100/rerun-failed-jobs", None)
+    body = "/qg ignore format,finding" if mixed else "/qg ignore format"
+    outcome = handle_command(port, direct_event(body))
+    assert outcome == CommandOutcome(handled=True, authorized=True, changed=not mixed)
+    reply = next(data for _, path, data in port.requests if path == "/issues/42/comments")
+    assert ("separate commands" if mixed else "approved `node:format`") in reply["body"]
+    assert port.requests[-1][2] == {"content": "x" if mixed else "hooray"}
+    assert any("rerun" in path for _, path, _ in port.requests) is completed

@@ -89,7 +89,14 @@ def configure(
                 }
             ],
             "workflow_runs": workflow_runs
-            or [{"id": 100, "run_attempt": 1, "pull_requests": [{"number": 42}]}],
+            or [
+                {
+                    "id": 100,
+                    "head_sha": "a" * 40,
+                    "run_attempt": 1,
+                    "pull_requests": [{"number": 42}],
+                }
+            ],
             "run_artifacts": {
                 "100": [
                     {
@@ -166,6 +173,7 @@ def test_informational_commands_reply_without_repository_mutation(
 ) -> None:
     fake_github.reset(
         {
+            "workflow_runs": [{"id": 10, "head_sha": "b" * 40, "pull_requests": [{"number": 42}]}],
             "comments": [
                 {
                     "id": 10,
@@ -173,7 +181,7 @@ def test_informational_commands_reply_without_repository_mutation(
                     "body": body,
                     "user": {"login": "contributor"},
                 }
-            ]
+            ],
         }
     )
 
@@ -214,7 +222,7 @@ def test_command_finds_the_pull_request_run_after_the_first_http_page(
         fake_github,
         workflow_runs=[
             *unrelated,
-            {"id": 100, "run_attempt": 1, "pull_requests": [{"number": 42}]},
+            {"id": 100, "head_sha": "a" * 40, "run_attempt": 1, "pull_requests": [{"number": 42}]},
         ],
     )
 

@@ -86,6 +86,7 @@ class FakeGitHubState:
                     "id": 10,
                     "run_attempt": 1,
                     "status": "in_progress",
+                    "head_sha": "a" * 40,
                     "pull_requests": [{"number": 42}],
                 }
             ]
