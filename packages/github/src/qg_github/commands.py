@@ -257,7 +257,7 @@ def _command_context(
     base = JSON.object(pull.get("base"), "pull request base")
     head_sha = JSON.string(head.get("sha"), "pull request head SHA")
     base_sha = JSON.string(base.get("sha"), "pull request base SHA")
-    run = _latest_run(port, number)
+    run = _latest_run(port, number, head_sha=head_sha)
     if run is None:
         message = f"no Quality Graph workflow run found for PR #{number}"
         raise ValueError(message)
@@ -269,10 +269,7 @@ def _command_context(
     pending = frozenset(
         ApprovalTarget(ControlKind.NODE, node.id)
         for node in (trusted.nodes if trusted else ())
-        if node.policy.approvals.node
-        and node.id not in results
-        and active
-        and run.get("head_sha") == head_sha
+        if node.policy.approvals.node and node.id not in results and active
     )
     state = effective_graph(graph, results, set())
     return CommandContext(graph, run_id, state, pending)
@@ -378,6 +375,8 @@ def _command_targets(
         if selected is None:
             return _rejection_message(context, candidates)
         targets.append(selected)
+    if context.pending_targets.intersection(targets) and set(targets) - context.pending_targets:
+        return "Submit pending-node and result-level approvals as separate commands."
     return tuple(dict.fromkeys(targets))
 
 

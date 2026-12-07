@@ -85,7 +85,16 @@ def configure_context(
     port.enqueue(
         "GET",
         RUNS_PATH,
-        {"workflow_runs": [{"id": 100, "run_attempt": 1, "pull_requests": [{"number": 42}]}]},
+        {
+            "workflow_runs": [
+                {
+                    "id": 100,
+                    "head_sha": "a" * 40,
+                    "run_attempt": 1,
+                    "pull_requests": [{"number": 42}],
+                }
+            ]
+        },
     )
     archive = result_archive(attempt=attempt, source=source)
     port.enqueue(
@@ -493,7 +502,8 @@ def test_status_handles_unverifiable_attempt_or_download(
     assert ("no verified attempt" in body) == missing_attempt
 
 
-def test_pending_node_approval_records_without_rerunning_active_workflow() -> None:
+@pytest.mark.parametrize("mixed", [False, True])
+def test_pending_node_approval_records_without_rerunning_active_workflow(*, mixed: bool) -> None:
     port = MemoryGitHubPort()
     source = GRAPH.replace(
         "run: make fmt-check",
@@ -514,5 +524,10 @@ def test_pending_node_approval_records_without_rerunning_active_workflow() -> No
     ]
     port.enqueue("POST", "/issues/comments/10/reactions", None, None)
     port.enqueue("POST", "/issues/42/comments", {"id": 200})
-    assert handle_command(port, direct_event("/qg ignore format")).changed
+    body = "/qg ignore format,finding" if mixed else "/qg ignore format"
+    outcome = handle_command(port, direct_event(body))
+    assert outcome == CommandOutcome(handled=True, authorized=True, changed=not mixed)
+    reply = next(data for _, path, data in port.requests if path == "/issues/42/comments")
+    assert ("separate commands" if mixed else "approved `node:format`") in reply["body"]
+    assert port.requests[-1][2] == {"content": "x" if mixed else "hooray"}
     assert not any("rerun" in path for _, path, _ in port.requests)
