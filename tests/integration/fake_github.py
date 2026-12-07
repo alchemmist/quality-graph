@@ -468,7 +468,7 @@ class FakeGitHubHandler(BaseHTTPRequestHandler):
         if method == "GET" and (match := re.fullmatch(r"/actions/artifacts/(?P<id>\d+)/zip", path)):
             return _optional(self.state.downloads.get(int(match.group("id"))))
         if method == "POST" and (
-            match := re.fullmatch(r"/actions/runs/(?P<id>\d+)/rerun-failed-jobs", path)
+            match := re.fullmatch(r"/actions/runs/(?P<id>\d+)/rerun(?:-failed-jobs)?", path)
         ):
             self.state.reruns.append(int(match.group("id")))
             return HTTPStatus.NO_CONTENT, None

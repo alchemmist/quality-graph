@@ -423,5 +423,22 @@ def test_pending_ignore_avoids_command_and_publishes_verified_skip(
         assert "authorized whole-node ignore" in str(observed["comments"])
         assert observed["checks"][-1]["conclusion"] == "success"
         assert "Authorized execution skip: lint" in observed["checks"][-1]["output"]["summary"]
-        selected.comments.clear()
+        job = selected.workflow_jobs[10][0]
+        job["status"] = "completed"
+        steps_evidence = job.pop("steps")
         assert publish_workflow_run(port, workflow_event()).status is ResultStatus.FAILED
+        job["steps"] = []
+        assert publish_workflow_run(port, workflow_event()).status is ResultStatus.FAILED
+        job["steps"] = steps_evidence
+        command["comment"]["body"] = "/qg remove-ignore lint"
+        selected.workflow_runs[0]["status"] = "completed"
+        assert handle_command(port, command).changed
+        assert selected.reruns == [10]
+        assert publish_workflow_run(port, workflow_event()).status is ResultStatus.FAILED
+        original = state(source)
+        selected.downloads[2] = original.downloads[2]
+        selected.run_artifacts[10] = original.artifacts
+        command["comment"]["body"] = "/qg ignore lint"
+        assert handle_command(port, command).changed
+        assert publish_workflow_run(port, workflow_event()).status is ResultStatus.PASSED
+        assert "execution was not avoided: lint" in str(scenario.snapshot()["checks"])

@@ -114,7 +114,12 @@ def approval_ledger(
         created = comment.get("created_at")
         updated = comment.get("updated_at")
         body = comment.get("body")
-        if login not in trusted or created != updated or not isinstance(body, str):
+        if (
+            login not in trusted
+            or not isinstance(created, str)
+            or created != updated
+            or not isinstance(body, str)
+        ):
             continue
         record = decode_record(body)
         if record is None:
