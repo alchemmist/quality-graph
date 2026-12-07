@@ -82,7 +82,6 @@ class CommandContext:
     run_id: int
     state: EffectiveGraph
     pending_targets: frozenset[ApprovalTarget]
-    active: bool
 
 
 def parse_command(value: str) -> Command | None:
@@ -186,7 +185,7 @@ def handle_command(
         request.comment_id,
     )
     append_approval_record(port, request.pull_request, record)
-    if not context.active:
+    if not context.pending_targets.intersection(targets):
         port.request("POST", f"/actions/runs/{context.run_id}/rerun-failed-jobs")
     _react(port, request.comment_id, "hooray")
     return CommandOutcome(handled=True, authorized=True, changed=True)
@@ -276,7 +275,7 @@ def _command_context(
         and run.get("head_sha") == head_sha
     )
     state = effective_graph(graph, results, set())
-    return CommandContext(graph, run_id, state, pending, active)
+    return CommandContext(graph, run_id, state, pending)
 
 
 def _base_graph(port: GitHubPort, base_sha: str) -> Graph:
