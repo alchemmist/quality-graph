@@ -109,7 +109,7 @@ class HttpGitHubPort:
 
     def request(self, method: str, path: str, payload: JsonValue = None) -> JsonValue:
         """Execute one bounded request and decode its JSON response."""
-        api_path = path if path == "/user" else f"/repos/{self.repository}{path}"
+        api_path = path if path in {"/user", "/graphql"} else f"/repos/{self.repository}{path}"
         try:
             response = self.client.request(
                 method,

@@ -20,7 +20,11 @@ from qg_github.publication import (
     read_event_json,
     watch_workflow_run,
 )
-from qg_github.reconciliation import default_branch_for_event, reconcile_open_pulls
+from qg_github.reconciliation import (
+    default_branch_for_event,
+    reconcile_fork_event,
+    reconcile_open_pulls,
+)
 from qg_github.reporting import append_job_summary
 from quality_graph_core.adapters import AdapterContext
 from quality_graph_core.collection import collect_report
@@ -171,10 +175,14 @@ def main(arguments: Sequence[str] | None = None) -> int:
         publish_collection(request, result)
     elif operation == ["publish"]:
         event = read_event_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-        publish_workflow_run(HttpGitHubPort.from_environment(), event)
+        port = HttpGitHubPort.from_environment()
+        if not reconcile_fork_event(port, event):
+            publish_workflow_run(port, event)
     elif operation == ["watch"]:
         event = read_event_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-        watch_workflow_run(HttpGitHubPort.from_environment(), event)
+        port = HttpGitHubPort.from_environment()
+        if not reconcile_fork_event(port, event):
+            watch_workflow_run(port, event)
     elif operation == ["reconcile"]:
         event = read_event_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
         branch = default_branch_for_event(os.environ, event, "schedule", "workflow_dispatch")

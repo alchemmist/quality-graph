@@ -10,6 +10,7 @@ from urllib.parse import quote
 
 import yaml
 
+from qg_github.fork_runs import fork_pull, stable_base
 from qg_github.github import GITHUB_PAGE_SIZE, GitHubError, GitHubPort, paged
 from qg_github.publication import PullRequestState, WorkflowRunEvent, reconcile_publication
 from quality_graph_core.json_values import JSON
@@ -132,6 +133,15 @@ def _candidate(
     run = port.request("GET", f"/actions/runs/{latest[0]}")
     if not isinstance(run, dict) or (run.get("id"), run.get("run_attempt")) != latest:
         return "deferred | Run attempt changed or unavailable | Retry reconciliation"
+    if run.get("pull_requests") == []:
+        associated = fork_pull(port, run)
+        if (
+            associated is not None
+            and associated.get("number") == number
+            and associated.get("node_id") == pull.get("node_id")
+            and stable_base(port, pull, run, branch, base_sha)
+        ):
+            run = run | {"pull_requests": [pull]}
     if not _matches_run(run, port.repository, state, branch):
         reason = (
             "Empty pull_requests metadata"
@@ -196,3 +206,35 @@ def _matches_run(
         and JSON.integer(run.get("id"), "run id") > 0
         and JSON.integer(run.get("run_attempt"), "attempt") > 0
     )
+
+
+def reconcile_fork_event(port: GitHubPort, event: dict[str, JsonValue]) -> bool:
+    """Route empty-association workflow events through the revalidating candidate publisher."""
+    run = event.get("workflow_run")
+    if not isinstance(run, dict) or run.get("pull_requests") != []:
+        return False
+    repository = event.get("repository")
+    if (
+        not isinstance(repository, dict)
+        or repository.get("full_name") != port.repository
+        or run.get("event") != "pull_request"
+        or event.get("action") not in {"requested", "completed"}
+    ):
+        return True
+    branch = JSON.string(repository.get("default_branch"), "default branch")
+    pull = fork_pull(port, run)
+    if pull is not None:
+        number = JSON.integer(pull.get("number"), "PR number")
+        candidate = _candidate(port, branch, number)
+        if (
+            isinstance(candidate, _Candidate)
+            and candidate.event.id == run.get("id")
+            and candidate.event.attempt == run.get("run_attempt")
+        ):
+            reconcile_publication(
+                port,
+                candidate.event,
+                candidate.pull,
+                is_current=lambda: candidate == _candidate(port, branch, number),
+            )
+    return True
