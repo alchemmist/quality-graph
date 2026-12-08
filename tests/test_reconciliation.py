@@ -504,3 +504,17 @@ def test_unverified_fork_never_reads_results_or_writes(path: str, value: JsonVal
         for method, path, _ in port.requests
     )
     assert not port.downloaded
+
+
+def test_fork_event_rejects_untrusted_repository_and_same_repo_source() -> None:
+    port = fork_setup()
+    payload = {
+        "repository": TARGET_REPO | {"default_branch": "main"},
+        "workflow_run": FORK_RUN,
+        "action": "completed",
+    }
+    assert reconcile_fork_event(port, payload | {"repository": SOURCE_REPO})
+    assert reconcile_fork_event(
+        port, payload | {"workflow_run": FORK_RUN | {"head_repository": TARGET_REPO}}
+    )
+    assert not port.requests
