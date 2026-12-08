@@ -482,7 +482,8 @@ def test_scheduled_publication_only_replaces_base_publisher(source: str) -> None
     assert generated["on"]["workflow_dispatch"] == {}
     assert "github.event.repository.default_branch" in generated["jobs"]["publish"]["if"]
     assert generated["permissions"] == {}
-    for job in generated["jobs"].values():
+    assert generated["jobs"]["recover"]["permissions"] == {"actions": "write"}
+    for job in (generated["jobs"]["publish"], generated["jobs"]["command"]):
         assert len(job["steps"]) == 1
         assert job["permissions"]["pull-requests"] == "write"
     if source == GRAPH:
@@ -510,3 +511,11 @@ def test_repository_flows_match_checked_in_workflows() -> None:
     for item in project.files:
         if item.path.suffix == ".yml":
             assert item.content == (root / item.path).read_text(), str(item.path)
+
+
+def test_approval_evidence_names_are_reserved_in_setup() -> None:
+    source = MAXIMAL_GRAPH.replace("name: Checkout", "name: Collect Lint result")
+    workflow = yaml.safe_load(compile_graph(Graph.from_yaml(source)).files[0].content)
+    names = [step.get("name") for step in workflow["jobs"]["lint"]["steps"]]
+    assert names.count("Collect Lint result") == 1
+    assert "User step: Collect Lint result" in names

@@ -114,7 +114,12 @@ def approval_ledger(
         created = comment.get("created_at")
         updated = comment.get("updated_at")
         body = comment.get("body")
-        if login not in trusted or created != updated or not isinstance(body, str):
+        if (
+            login not in trusted
+            or not isinstance(created, str)
+            or created != updated
+            or not isinstance(body, str)
+        ):
             continue
         record = decode_record(body)
         if record is None:
@@ -134,8 +139,14 @@ def append_approval_record(
     """Create one transparent bot-owned immutable authorization record."""
     action = "approved" if record.add else "removed approval for"
     targets = ", ".join(f"`{target.key}`" for target in record.targets)
+    timing = (
+        " A pending command checks this approval before execution."
+        " If already started, execution was not avoided."
+        if record.add and any(target.kind.value == "node" for target in record.targets)
+        else ""
+    )
     body = (
-        f"Quality Graph recorded that @{record.actor} {action} {targets}.\n\n"
+        f"Quality Graph recorded that @{record.actor} {action} {targets}.{timing}\n\n"
         f"{record_marker(record)}"
     )
     response = JSON.object(

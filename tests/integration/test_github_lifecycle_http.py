@@ -1,15 +1,20 @@
 import hashlib
 import io
+import json
+import shlex
 import zipfile
+from pathlib import Path
 from typing import cast
 
 import pytest
+import yaml
 
 from qg_github.commands import handle_command
 from qg_github.compiler import compile_graph
 from qg_github.github import GitHubError, HttpGitHubPort
 from qg_github.labels import label_state_marker
 from qg_github.publication import publish_workflow_run, watch_workflow_run
+from qg_github.runtime import main
 from quality_graph_core.graph import Graph
 from quality_graph_core.result import (
     FailureKind,
@@ -21,7 +26,10 @@ from quality_graph_core.result import (
     SourceLocation,
 )
 from tests.integration.fake_github import FakeGitHubServer, FakeGitHubState
+from tests.integration.test_check_reporting import run_report
 from tests.test_graph import GRAPH
+from tests.test_publication import artifact
+from tests.test_runtime import environment
 
 pytestmark = pytest.mark.integration
 
@@ -357,3 +365,86 @@ def test_new_aggregate_after_full_page_of_unrelated_checks() -> None:
         assert publish_workflow_run(port, workflow_event()).published
     assert len(selected.checks) == 101
     assert selected.checks[101]["external_id"] == "quality-graph:10:1"
+
+
+def test_pending_ignore_avoids_command_and_publishes_verified_skip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = GRAPH.replace("make lint", "touch invoked").replace("files: true", "node: true")
+    graph = compile_graph(Graph.from_yaml(source))
+    steps = yaml.safe_load(graph.files[0].content)["jobs"]["lint"]["steps"]
+    selected = state(source)
+    selected.run_artifacts[10] = selected.artifacts[:1]
+    command = command_event()
+    command["comment"]["body"] = "/qg ignore lint"
+    with FakeGitHubServer(selected) as scenario:
+        port = HttpGitHubPort("owner/repository", "token", base_url=scenario.base_url)
+        assert handle_command(port, command).changed
+        values = environment(tmp_path) | {
+            "GITHUB_API_URL": scenario.base_url,
+            "GITHUB_TOKEN": "token",
+            "GITHUB_RUN_ID": "10",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "QG_GRAPH_DIGEST": graph.graph_digest,
+            "QG_FLOW_ID": "",
+            "QG_OPERATION_ID": "",
+        }
+        Path(values["GITHUB_EVENT_PATH"]).write_text(
+            json.dumps({"number": 42, "pull_request": {"number": 42, "head": {"sha": "a" * 40}}})
+        )
+        for key, value in values.items():
+            monkeypatch.setenv(key, value)
+        gate = next(step for step in steps if step.get("id") == "quality-gate")
+        assert main([gate["with"]["operation"]]) == 0
+        decision = Path(values["GITHUB_OUTPUT"]).read_text().strip()
+        run = next(step for step in steps if step.get("id") == "quality-command")
+        assert run["if"] == "steps.quality-gate.outputs.avoid != 'true'"
+        if decision != "avoid=true":
+            run_report(tmp_path, "--", *shlex.split(run["run"]))
+        assert not (tmp_path / "invoked").exists()
+        monkeypatch.setenv("QG_EXECUTION_AVOIDED", decision.removeprefix("avoid="))
+        assert main(["collect"]) == 0
+        result = Result.from_json((tmp_path / "runner/quality-graph/lint.json").read_text())
+        selected.downloads[2] = archive(result)
+        selected.run_artifacts[10].append(artifact(2, "lint", selected.downloads[2]))
+        selected.workflow_jobs[10] = [
+            {
+                "name": "Lint",
+                "conclusion": "success",
+                "steps": [
+                    {"name": gate["name"], "conclusion": "success"},
+                    {"name": run["name"], "conclusion": "skipped"},
+                    {"name": "Collect Lint result", "conclusion": "success"},
+                ],
+            }
+        ]
+        assert publish_workflow_run(port, workflow_event()).status is ResultStatus.PASSED
+        observed = scenario.snapshot()
+        assert "authorized whole-node ignore" in str(observed["comments"])
+        assert observed["checks"][-1]["conclusion"] == "success"
+        assert "Authorized execution skip: lint" in observed["checks"][-1]["output"]["summary"]
+        job = selected.workflow_jobs[10][0]
+        job["status"] = "completed"
+        steps_evidence = job.pop("steps")
+        assert publish_workflow_run(port, workflow_event()).status is ResultStatus.FAILED
+        job["steps"] = []
+        assert publish_workflow_run(port, workflow_event()).status is ResultStatus.FAILED
+        job["steps"] = steps_evidence
+        command["comment"]["body"] = "/qg remove-ignore lint"
+        selected.workflow_runs[0]["status"] = "completed"
+        assert handle_command(port, command).changed
+        assert selected.reruns == [10]
+        assert publish_workflow_run(port, workflow_event()).status is ResultStatus.FAILED
+
+
+def test_completed_node_approval_reports_that_execution_was_not_avoided() -> None:
+    source = GRAPH.replace("files: true", "node: true")
+    selected = state(source)
+    selected.workflow_runs[0]["status"] = "completed"
+    command = command_event()
+    with FakeGitHubServer(selected) as scenario:
+        port = HttpGitHubPort("owner/repository", "token", base_url=scenario.base_url)
+        command["comment"]["body"] = "/qg ignore lint"
+        assert handle_command(port, command).changed
+        assert publish_workflow_run(port, workflow_event()).status is ResultStatus.PASSED
+        assert "execution was not avoided: lint" in str(scenario.snapshot()["checks"])

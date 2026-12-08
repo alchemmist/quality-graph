@@ -11,11 +11,11 @@ name: Quality Graph Publisher
       - created
       - edited
 permissions: {}
-concurrency:
-  group: quality-graph-publish-${{ github.event.workflow_run.id || github.event.issue.number }}
-  cancel-in-progress: false
 jobs:
   publish:
+    concurrency:
+      group: quality-graph-publish-${{ github.event.workflow_run.id }}
+      cancel-in-progress: false
     name: Publish Quality Graph
     if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
@@ -31,6 +31,12 @@ jobs:
         with:
           operation: ${{ github.event.action == 'completed' && 'publish' || 'watch' }}
   command:
+    concurrency:
+      group: quality-graph-command-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    outputs:
+      recovery-run: ${{ steps.command.outputs.recovery-run }}
+      recovery-titles: ${{ steps.command.outputs.recovery-titles }}
     name: Handle Quality Graph command
     if: github.event_name == 'issue_comment' && github.event.issue.pull_request
     runs-on: ubuntu-latest
@@ -41,6 +47,7 @@ jobs:
       pull-requests: write  # Write command feedback and the approval ledger on PRs.
     steps:
       - name: Handle trusted Quality Graph command
+        id: command
         uses: @PUBLISHER_ACTION@
         with:
           operation: command

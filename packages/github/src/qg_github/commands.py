@@ -20,7 +20,7 @@ from qg_github.presentation import pr_presentation_graph
 from quality_graph_core.graph import Graph
 from quality_graph_core.json_values import JSON
 from quality_graph_core.policy import ApprovalTarget, EffectiveGraph, effective_graph
-from quality_graph_core.result import ControlKind, JsonValue, Result
+from quality_graph_core.result import ControlKind, JsonValue, Result, ResultStatus
 
 COMMAND_RE = re.compile(
     r"^/qg(?:\s+(help|status|ignore|remove-ignore|ignore-file|remove-ignore-file)"
@@ -72,6 +72,8 @@ class CommandOutcome:
     handled: bool
     authorized: bool = False
     changed: bool = False
+    recovery_run: int = 0
+    recovery_titles: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -189,11 +191,45 @@ def handle_command(
         request.comment_id,
     )
     append_approval_record(port, request.pull_request, record)
+    return _apply_rerun(port, request, context, record)
+
+
+def _apply_rerun(
+    port: GitHubPort, request: CommandRequest, context: CommandContext, record: ApprovalRecord
+) -> CommandOutcome:
+    targets = record.targets
     run_path = f"/actions/runs/{context.run_id}"
-    if not context.pending_targets.intersection(targets) or (
-        JSON.object(port.request("GET", run_path), "workflow run").get("status") == "completed"
+    pending = context.pending_targets.intersection(targets)
+    if not record.add and (
+        pending
+        or any(
+            target.kind is ControlKind.NODE
+            and target.target in context.state.results
+            and context.state.results[target.target].status is ResultStatus.SKIPPED
+            for target in targets
+        )
     ):
-        port.request("POST", f"/actions/runs/{context.run_id}/rerun-failed-jobs")
+        run = JSON.object(port.request("GET", run_path), "workflow run")
+        if pending or run.get("status") != "completed":
+            titles = tuple(
+                node.title
+                for node in context.graph.nodes
+                if ApprovalTarget(ControlKind.NODE, node.id) in targets
+            )
+            _react(port, request.comment_id, "hooray")
+            return CommandOutcome(
+                handled=True,
+                authorized=True,
+                changed=True,
+                recovery_run=context.run_id,
+                recovery_titles=titles,
+            )
+        port.request("POST", f"{run_path}/rerun")
+    elif (
+        not pending
+        or JSON.object(port.request("GET", run_path), "workflow run").get("status") == "completed"
+    ):
+        port.request("POST", f"{run_path}/rerun-failed-jobs")
     _react(port, request.comment_id, "hooray")
     return CommandOutcome(handled=True, authorized=True, changed=True)
 

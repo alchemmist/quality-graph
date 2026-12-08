@@ -544,3 +544,28 @@ def test_pending_node_approval_records_without_rerunning_active_workflow(
     assert ("separate commands" if mixed else "approved `node:format`") in reply["body"]
     assert port.requests[-1][2] == {"content": "x" if mixed else "hooray"}
     assert any("rerun" in path for _, path, _ in port.requests) is completed
+
+
+def test_removing_pending_approval_defers_recovery_without_blocking() -> None:
+    port = MemoryGitHubPort()
+    configure_context(
+        port,
+        source=GRAPH.replace(
+            "run: make fmt-check",
+            "run: make fmt-check\n    policy:\n      approvals:\n        node: true",
+        ),
+    )
+    port.responses["GET", RUNS_PATH][0]["workflow_runs"][0]["status"] = "in_progress"
+    run = "/actions/runs/100"
+    port.enqueue("GET", run, {"status": "in_progress"})
+    port.enqueue("POST", "/issues/comments/10/reactions", None, None)
+    port.enqueue("POST", "/issues/42/comments", {"id": 200})
+    outcome = handle_command(port, direct_event("/qg remove-ignore format"))
+    assert outcome == CommandOutcome(
+        handled=True,
+        authorized=True,
+        changed=True,
+        recovery_run=100,
+        recovery_titles=("Formatting",),
+    )
+    assert ("POST", run + "/rerun", None) not in port.requests

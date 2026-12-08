@@ -692,9 +692,7 @@ def _execution_workflow(
         node.id: _execution_job(
             node,
             profiles[node.profile],
-            configuration,
-            digest,
-            flow=flow,
+            _ExecutionContext(configuration, digest, projection.event == "pull-request", flow),
         )
         for node in projection.nodes
     }
@@ -721,14 +719,25 @@ def _execution_workflow(
     }
 
 
+@dataclass(frozen=True)
+class _ExecutionContext:
+    configuration: _GitHubConfiguration
+    graph_digest: str
+    pull_request: bool
+    flow: Flow | None
+
+
+def _reserve_evidence_names(steps: tuple[dict[str, JsonValue], ...], title: str) -> None:
+    reserved = {"Check pending node approval", f"Collect {title} result"}
+    for step in steps:
+        if isinstance(name := step.get("name"), str) and name in reserved:
+            step["name"] = f"User step: {name}"
+
+
 def _execution_job(
-    node: Node,
-    profile: Profile,
-    configuration: _GitHubConfiguration,
-    graph_digest: str,
-    *,
-    flow: Flow | None = None,
+    node: Node, profile: Profile, context: _ExecutionContext
 ) -> dict[str, JsonValue]:
+    configuration, graph_digest, flow = context.configuration, context.graph_digest, context.flow
     runner = cast("str", profile.runner)
     command = _workflow_step(node.step)
     command.update(
@@ -764,13 +773,41 @@ def _execution_job(
         "env": {"EXIT_CODE": "${{ steps.quality-result.outputs.exit-code }}"},
         "run": 'exit "${EXIT_CODE:-2}"',
     }
+    steps = [_workflow_step(step) for step in profile.setup]
+    commands = [_workflow_step(step) for step in node.steps] if node.steps else [command]
+    permissions = _json_string_mapping(
+        node.permissions if node.permissions is not None else profile.permissions or {}
+    )
+    if (
+        context.pull_request
+        and node.policy.approvals.node
+        and (flow is None or flow.presentation == "github-pr")
+    ):
+        _reserve_evidence_names((*steps, *commands), node.title)
+        steps.append(
+            {
+                "name": "Check pending node approval",
+                "id": "quality-gate",
+                "if": "github.event_name == 'pull_request'",
+                "uses": configuration.runtime_action,
+                "continue-on-error": True,
+                "with": {"operation": "approval-gate", "node-id": node.id},
+            }
+        )
+        permissions.setdefault("pull-requests", "read")
+        for step in commands:
+            step["if"] = "steps.quality-gate.outputs.avoid != 'true'"
+        collect["with"] = {
+            **_collection_inputs(node, graph_digest, flow),
+            "execution-avoided": "${{ steps.quality-gate.outputs.avoid }}",
+        }
     value: dict[str, JsonValue] = {
         "name": node.title,
         "runs-on": runner,
-        "permissions": dict(profile.permissions or {}),
+        "permissions": permissions,
         "steps": [
-            *(_workflow_step(step) for step in profile.setup),
-            *([_workflow_step(step) for step in node.steps] if node.steps else [command]),
+            *steps,
+            *commands,
             collect,
             upload,
             enforce,
@@ -778,8 +815,6 @@ def _execution_job(
     }
     if node.needs:
         value["needs"] = list(node.needs)
-    if node.permissions is not None:
-        value["permissions"] = dict(node.permissions)
     if node.deployment_environment:
         value["environment"] = dict(node.deployment_environment)
     if flow is not None and flow.is_release:
@@ -856,6 +891,7 @@ def _publication_yaml(configuration: _GitHubConfiguration) -> str:
         else "publisher.yaml.in"
     )
     template = resource_files("qg_github").joinpath(filename).read_text(encoding="utf-8")
+    template += resource_files("qg_github").joinpath("recovery.yaml.in").read_text(encoding="utf-8")
     return GENERATED_HEADER + template.replace("@PUBLISHER_ACTION@", configuration.publisher_action)
 
 

@@ -75,6 +75,7 @@ jobs:
     permissions:
       contents: read
       actions: none
+      pull-requests: read
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -83,12 +84,21 @@ jobs:
         env:
           CHECKOUT_MODE: safe
       - uses: astral-sh/setup-uv@v7
+      - name: Check pending node approval
+        id: quality-gate
+        if: github.event_name == 'pull_request'
+        uses: alchemmist/quality-graph@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        continue-on-error: true
+        with:
+          operation: approval-gate
+          node-id: lint
       - run: make lint
         working-directory: tools
         shell: bash
         name: Run Lint
         id: quality-command
         continue-on-error: true
+        if: steps.quality-gate.outputs.avoid != 'true'
       - name: Collect Lint result
         id: quality-result
         if: always()
@@ -104,6 +114,7 @@ jobs:
           approval-findings: 'false'
           approval-files: 'true'
           approval-node: 'true'
+          execution-avoided: ${{ steps.quality-gate.outputs.avoid }}
       - name: Upload Lint result
         if: always()
         uses: actions/upload-artifact@v7

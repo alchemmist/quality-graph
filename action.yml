@@ -5,6 +5,9 @@ inputs:
   operation:
     description: Internal runtime operation
     required: true
+  execution-avoided:
+    description: Whether the pre-command ledger gate avoided execution
+    default: "false"
   node-id:
     description: Stable graph node identifier
     required: false
@@ -57,6 +60,15 @@ inputs:
     required: false
     default: "false"
 outputs:
+  recovery-run:
+    description: Run awaiting removal recovery
+    value: ${{ steps.runtime.outputs.recovery-run }}
+  recovery-titles:
+    description: Removed node titles as JSON
+    value: ${{ steps.runtime.outputs.recovery-titles }}
+  avoid:
+    description: Whether an active whole-node approval exists
+    value: ${{ steps.runtime.outputs.avoid }}
   result-path:
     description: Portable result artifact path
     value: ${{ steps.runtime.outputs.result-path }}
@@ -78,6 +90,7 @@ runs:
       shell: bash
       env:
         GITHUB_TOKEN: ${{ github.token }}
+        QG_EXECUTION_AVOIDED: ${{ inputs.execution-avoided }}
         QG_OPERATION: ${{ inputs.operation }}
         QG_NODE_ID: ${{ inputs.node-id }}
         QG_FLOW_ID: ${{ inputs.flow-id }}
