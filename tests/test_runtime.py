@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from qg_github.commands import CommandOutcome
-from qg_github.github import MemoryGitHubPort
+from qg_github.github import GitHubPort, MemoryGitHubPort
 from qg_github.publication import PublicationOutcome
 from qg_github.runtime import (
     CollectionRequest,
@@ -17,7 +17,7 @@ from qg_github.runtime import (
     publish_collection,
 )
 from quality_graph_core.graph import AdapterKind
-from quality_graph_core.result import FailureKind, ResultStatus
+from quality_graph_core.result import FailureKind, JsonValue, ResultStatus
 
 
 def environment(tmp_path: Path, *, outcome: str = "success") -> dict[str, str]:
@@ -213,7 +213,7 @@ def test_runtime_main_dispatches_publication(
 
     observed.clear()
 
-    def command(selected: object, event_value: object) -> CommandOutcome:
+    def command(selected: GitHubPort, event_value: JsonValue) -> CommandOutcome:
         observed.extend((selected, event_value))
         return CommandOutcome(
             handled=True, authorized=True, changed=True, recovery_run=10, recovery_titles=("Lint",)
