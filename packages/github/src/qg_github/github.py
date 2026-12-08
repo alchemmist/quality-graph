@@ -110,10 +110,11 @@ class HttpGitHubPort:
     def request(self, method: str, path: str, payload: JsonValue = None) -> JsonValue:
         """Execute one bounded request and decode its JSON response."""
         api_path = path if path in {"/user", "/graphql"} else f"/repos/{self.repository}{path}"
+        base = self.base_url.removesuffix("/v3") if path == "/graphql" else self.base_url
         try:
             response = self.client.request(
                 method,
-                f"{self.base_url}{api_path}",
+                f"{base}{api_path}",
                 content=None if payload is None else json.dumps(payload).encode(),
                 headers={
                     "Accept": "application/vnd.github+json",
