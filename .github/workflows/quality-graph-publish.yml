@@ -72,7 +72,9 @@ jobs:
           set -euo pipefail
           api="repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
           while :; do
-            status=$(gh api "$api" --jq '.status')
+            status=$(curl --silent --show-error --fail --retry 4 --retry-connrefused \
+              --connect-timeout 10 --max-time 30 --retry-max-time 120 \
+              -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/$api" | jq -er '.status')
             case "$status" in
               completed) break ;;
               queued|requested|pending|waiting|in_progress) sleep 30 ;;

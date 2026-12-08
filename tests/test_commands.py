@@ -557,8 +557,7 @@ def test_removing_pending_approval_defers_recovery_without_blocking() -> None:
     )
     port.responses["GET", RUNS_PATH][0]["workflow_runs"][0]["status"] = "in_progress"
     run = "/actions/runs/100"
-    port.enqueue("GET", run, {"status": "in_progress"}, {"status": "completed"})
-    port.enqueue("POST", run + "/rerun", None)
+    port.enqueue("GET", run, {"status": "in_progress"})
     port.enqueue("POST", "/issues/comments/10/reactions", None, None)
     port.enqueue("POST", "/issues/42/comments", {"id": 200})
     outcome = handle_command(port, direct_event("/qg remove-ignore format"))

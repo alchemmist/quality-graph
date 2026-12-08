@@ -8,10 +8,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import yaml
 
+from qg_github.compiler import PUBLICATION_WORKFLOW
 from qg_github.runtime import CollectionRequest, collect, publish_collection
 from quality_graph_core.graph import AdapterKind
 from quality_graph_core.result import FailureKind, ResultStatus
+from tests.test_compiler import generated
 from tests.test_runtime import environment, event
 
 pytestmark = pytest.mark.integration
@@ -244,3 +247,45 @@ def test_long_group_names_produce_valid_native_reports(tmp_path: Path, length: i
     rendered, failure = summary(tmp_path, outcome.returncode)
     assert failure is FailureKind.QUALITY
     assert "domain failure" in rendered
+
+
+@pytest.mark.parametrize("outcome", ["skipped", "success"])
+def test_generated_recovery_only_posts_for_avoided_command(tmp_path: Path, outcome: str) -> None:
+    workflow = yaml.safe_load(generated()[str(PUBLICATION_WORKFLOW)])
+    step = workflow["jobs"]["recover"]["steps"][0]
+    title = 'Lint "quoted"'
+    jobs = [
+        {
+            "jobs": [
+                {
+                    "name": title,
+                    "steps": [
+                        {"name": "Check pending node approval", "conclusion": "success"},
+                        {"name": "Run " + title, "conclusion": outcome},
+                        {"name": "Collect " + title + " result", "conclusion": "success"},
+                    ],
+                }
+            ]
+        }
+    ]
+    (tmp_path / "jobs.json").write_text(json.dumps(jobs))
+    (tmp_path / "gh").write_text(
+        '#!/bin/sh\nif [ "$2" = -X ]; then echo "$*" > posted; else cat jobs.json; fi\n'
+    )
+    (tmp_path / "curl").write_text('#!/bin/sh\necho \'{"status":"completed"}\'\n')
+    for name in ("gh", "curl"):
+        (tmp_path / name).chmod(0o700)
+    env = dict(
+        os.environ,
+        PATH=f"{tmp_path}:{os.environ['PATH']}",
+        GH_TOKEN="",
+        GITHUB_API_URL="https://example.test",
+        GITHUB_REPOSITORY="owner/repo",
+        RUN_ID="123",
+        TITLES=json.dumps([title]),
+    )
+    subprocess.run(["/bin/bash", "-c", step["run"]], cwd=tmp_path, env=env, check=True, timeout=10)
+    posted = tmp_path / "posted"
+    assert posted.exists() == (outcome == "skipped")
+    if posted.exists():
+        assert posted.read_text().strip() == "api -X POST repos/owner/repo/actions/runs/123/rerun"
