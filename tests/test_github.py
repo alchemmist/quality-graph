@@ -189,3 +189,22 @@ def test_html_and_nonobject_denials_are_classified_without_echoing_content() -> 
         error = GitHubError.from_response("GET", "/actions/artifacts/1/zip", response)
         assert error.reason == "unclassified denial"
         assert "hidden" not in str(error)
+
+
+@pytest.mark.parametrize("base", ["https://api.github.com", "https://enterprise.test/api/v3"])
+def test_graphql_uses_instance_endpoint_without_changing_rest(base: str) -> None:
+    seen: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200, json={})
+
+    port = HttpGitHubPort(
+        "owner/repo",
+        "token",
+        base_url=base,
+        client=httpx.Client(transport=httpx.MockTransport(respond)),
+    )
+    port.request("POST", "/graphql", {"query": "{viewer{login}}"})
+    port.request("GET", "/pulls")
+    assert seen == [base.removesuffix("/v3") + "/graphql", base + "/repos/owner/repo/pulls"]

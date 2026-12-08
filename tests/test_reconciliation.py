@@ -8,7 +8,7 @@ import pytest
 
 from qg_github.commands import CommandOutcome, dispatch_pr_command
 from qg_github.github import GitHubError, MemoryGitHubPort
-from qg_github.reconciliation import reconcile_open_pulls
+from qg_github.reconciliation import reconcile_fork_event, reconcile_open_pulls
 from qg_github.runtime import main
 from tests.test_commands import direct_event
 from tests.test_flow_compiler import SOURCE
@@ -408,3 +408,113 @@ def test_unwritable_summary_preserves_reconciliation_error(tmp_path: Path) -> No
     set_response(port, "/pulls/42", PULL | {"head": None})
     with pytest.raises(RuntimeError, match="Reconciliation failed for #42"):
         reconcile_open_pulls(port, "main", tmp_path)
+
+
+SOURCE_REPO = {"id": 2, "full_name": "fork/repository"}
+TARGET_REPO = {"id": 1, "full_name": "owner/repository"}
+FORK_PULL = PULL | {
+    "created_at": "2026-01-02T00:00:00Z",
+    "node_id": "PR_42",
+    "head": {"sha": HEAD, "ref": "feature/one", "repo": SOURCE_REPO},
+    "base": {"sha": BASE, "ref": "main", "repo": TARGET_REPO},
+}
+FORK_RUN = RUN | {
+    "created_at": "2026-01-03T00:00:00Z",
+    "repository": TARGET_REPO,
+    "head_repository": SOURCE_REPO,
+    "head_branch": "feature/one",
+    "pull_requests": [],
+}
+SOURCE_PULLS = "/pulls?state=all&head=fork%3Afeature%2Fone&per_page=100&page=1"
+ACTIVITY = "/activity?ref=refs%2Fheads%2Fmain&direction=desc&per_page=1"
+TIP = {"ref": "refs/heads/main", "after": BASE, "timestamp": "2026-01-01T00:00:00Z"}
+
+
+def fork_setup() -> MemoryGitHubPort:
+    port = setup()
+    set_response(port, "/pulls/42", FORK_PULL)
+    set_response(port, "/actions/runs/10", FORK_RUN)
+    set_response(port, SOURCE_PULLS, [FORK_PULL])
+    set_response(port, ACTIVITY, [TIP])
+    port.enqueue("POST", "/graphql", {"data": {"node": {"timelineItems": {"totalCount": 0}}}})
+    return port
+
+
+@pytest.mark.parametrize("mode", ["scheduled", "requested", "completed"])
+def test_fork_publishers_verify_before_writing(mode: str) -> None:
+    port = fork_setup()
+    run = FORK_RUN | {"status": "queued" if mode == "requested" else "completed"}
+    set_response(port, "/actions/runs/10", run)
+    set_response(port, "/actions/runs/10/artifacts?per_page=100&page=1", {"artifacts": []})
+    if mode == "scheduled":
+        reconcile_open_pulls(port, "main")
+    else:
+        assert reconcile_fork_event(
+            port,
+            {
+                "repository": TARGET_REPO | {"default_branch": "main"},
+                "workflow_run": run,
+                "action": mode,
+            },
+        )
+    assert sum(path == "/graphql" for _, path, _ in port.requests) == 2
+    assert any(
+        method == "POST" and path == "/issues/42/comments" for method, path, _ in port.requests
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (SOURCE_PULLS, []),
+        (SOURCE_PULLS, [FORK_PULL, FORK_PULL]),
+        (SOURCE_PULLS, [FORK_PULL | {"state": "closed"}]),
+        (SOURCE_PULLS, [FORK_PULL | {"number": 41}]),
+        (SOURCE_PULLS, [FORK_PULL | {"node_id": "other"}]),
+        (
+            SOURCE_PULLS,
+            [FORK_PULL | {"head": {"repo": SOURCE_REPO, "ref": "feature/one", "sha": BASE}}],
+        ),
+        (SOURCE_PULLS, [FORK_PULL | {"head": {"repo": SOURCE_REPO, "ref": "other", "sha": HEAD}}]),
+        (
+            SOURCE_PULLS,
+            [
+                FORK_PULL
+                | {"head": {"repo": SOURCE_REPO | {"id": 3}, "ref": "feature/one", "sha": HEAD}}
+            ],
+        ),
+        (ACTIVITY, []),
+        (ACTIVITY, [TIP | {"timestamp": FORK_RUN["created_at"]}]),
+        (ACTIVITY, [TIP | {"after": HEAD}]),
+        (ACTIVITY, [TIP | {"ref": "refs/heads/dev"}]),
+        ("/graphql", {"errors": []}),
+        ("/graphql", {"data": {"node": {"timelineItems": {"totalCount": 1}}}}),
+        ("/actions/runs/10", FORK_RUN | {"created_at": "2025-01-01T00:00:00Z"}),
+    ],
+)
+def test_unverified_fork_never_reads_results_or_writes(path: str, value: JsonValue) -> None:
+    port = fork_setup()
+    if path == "/graphql":
+        port.responses["POST", path] = [value]
+    else:
+        set_response(port, path, value)
+    reconcile_open_pulls(port, "main")
+    assert not any(
+        "/contents/" in path or (method != "GET" and path != "/graphql")
+        for method, path, _ in port.requests
+    )
+    assert not port.downloaded
+
+
+def test_fork_event_rejects_untrusted_repository_and_same_repo_source() -> None:
+    port = fork_setup()
+    payload = {
+        "repository": TARGET_REPO | {"default_branch": "main"},
+        "workflow_run": FORK_RUN,
+        "action": "completed",
+    }
+    assert reconcile_fork_event(port, payload | {"repository": SOURCE_REPO})
+    assert reconcile_fork_event(
+        port, payload | {"workflow_run": FORK_RUN | {"head_repository": TARGET_REPO}}
+    )
+    assert not port.requests

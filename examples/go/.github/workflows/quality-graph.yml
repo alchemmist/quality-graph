@@ -32,7 +32,7 @@ jobs:
       - name: Collect Go vet result
         id: quality-result
         if: always()
-        uses: alchemmist/quality-graph@389d85eccf98c72e0dbd62e6668b40c5ad402703
+        uses: alchemmist/quality-graph@959a7273581b8ad2845f8887bf9f13f00b617f0f
         with:
           operation: collect
           node-id: vet
@@ -40,7 +40,7 @@ jobs:
           adapter: exit-code
           report-path: ''
           command-outcome: ${{ steps.quality-command.outcome }}
-          graph-digest: 98202fba0c176a844d66fb31b76a70efeccbc943454e58723fff74cc30f9ad79
+          graph-digest: 505a67b10242ccf23e1796cc18ad54d05740abfde67105c48cff5fad379844cb
           approval-findings: 'true'
           approval-files: 'false'
           approval-node: 'false'
@@ -78,7 +78,7 @@ jobs:
       - name: Collect Go test result
         id: quality-result
         if: always()
-        uses: alchemmist/quality-graph@389d85eccf98c72e0dbd62e6668b40c5ad402703
+        uses: alchemmist/quality-graph@959a7273581b8ad2845f8887bf9f13f00b617f0f
         with:
           operation: collect
           node-id: test
@@ -86,7 +86,7 @@ jobs:
           adapter: exit-code
           report-path: ''
           command-outcome: ${{ steps.quality-command.outcome }}
-          graph-digest: 98202fba0c176a844d66fb31b76a70efeccbc943454e58723fff74cc30f9ad79
+          graph-digest: 505a67b10242ccf23e1796cc18ad54d05740abfde67105c48cff5fad379844cb
           approval-findings: 'true'
           approval-files: 'false'
           approval-node: 'false'
