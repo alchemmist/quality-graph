@@ -90,3 +90,16 @@ field when only process exit status should determine the node result.
 
 Initialization preserves an existing `qg.yaml`. Edit it directly, or use `--force` only
 when replacement is intentional and the current file is safely committed.
+
+### Fork run has an empty `pull_requests` list
+
+Both publishers can recover the association when GitHub reports exactly one PR
+(open or closed) for the fork's source branch and that PR is open on the default
+branch. They check repository IDs, head SHA, latest run attempt, base branch
+activity and PR target history, then repeat the checks before writing. A PR
+artifact, branch name or matching commit alone cannot authorize publication.
+
+If the base tip moved after the run was created, synchronize the PR and trigger
+**a new run**, not another attempt of the old run. If the branch was reused for
+multiple PRs or the PR was retargeted, use a fresh branch and PR. Missing or
+inconclusive GitHub metadata does not grant permission to publish.
