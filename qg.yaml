@@ -7,7 +7,7 @@ provider:
       required: true
     runtime:
       action: alchemmist/quality-graph@959a7273581b8ad2845f8887bf9f13f00b617f0f
-      publisher-action: alchemmist/quality-graph@959a7273581b8ad2845f8887bf9f13f00b617f0f
+      publisher-action: alchemmist/quality-graph@f04b00a1f7a07ac19cf1013ae802882904184b73
 profiles:
   default:
     runner: ubuntu-latest
