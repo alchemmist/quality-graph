@@ -208,7 +208,10 @@ def test_duplicate_graph_titles_do_not_select_a_job_by_title(
     assert all("[Workflow run]" in row and "[Logs]" not in row for row in rows)
 
 
-def test_partial_rerun_waits_for_current_attempt_jobs(fake_github: FakeGitHubScenario) -> None:
+@pytest.mark.parametrize("full", [False, True])
+def test_rerun_waits_for_current_attempt_jobs(
+    fake_github: FakeGitHubScenario, *, full: bool
+) -> None:
     fixture = scenario()
     jobs = cast("dict[str, list[dict[str, JsonValue]]]", fixture["workflow_jobs"])["10"]
     current = jobs[1] | {
@@ -217,19 +220,38 @@ def test_partial_rerun_waits_for_current_attempt_jobs(fake_github: FakeGitHubSce
         "html_url": f"{RUN_URL}/job/202",
         "status": "in_progress",
     }
-    fixture["workflow_job_snapshots"] = {
-        "10": [jobs, [*jobs, current], [*jobs, current | {"status": "completed"}]]
-    }
+    visible = [*jobs, current]
+    if full:
+        visible.append(jobs[0] | {"id": 201, "run_attempt": 2, "html_url": f"{RUN_URL}/job/201"})
+    fixture["workflow_job_snapshots"] = {"10": [jobs, visible]}
+    event = workflow_event() | {"action": "in_progress"}
+    run = cast("dict[str, JsonValue]", event["workflow_run"])
+    run.update(run_attempt=2, status="in_progress")
+    fixture["workflow_runs"] = [run]
     fake_github.reset(fixture)
-    event = workflow_event() | {"action": "requested"}
-    cast("dict[str, JsonValue]", event["workflow_run"])["run_attempt"] = 2
     port = HttpGitHubPort("owner/repository", "token", base_url=fake_github.base_url)
     live_bodies: list[str] = []
 
-    watch_workflow_run(port, event, sleep=lambda _: live_bodies.append(dashboard_body(fake_github)))
+    def advance(_: float) -> None:
+        live_bodies.append(dashboard_body(fake_github))
+        snapshot = fake_github.snapshot()
+        checks = cast("list[dict[str, JsonValue]]", snapshot["checks"])
+        assert len(checks) == 1
+        assert checks[0]["external_id"] == "quality-graph:10:2"
+        assert checks[0]["status"] == "in_progress"
+        assert len(live_bodies) <= 3
+        if len(live_bodies) >= 2:
+            current.update(status="completed", conclusion="success")
+            if len(live_bodies) == 3:
+                run["status"] = "completed"
+            fixture["workflow_job_snapshots"] = {"10": [visible]}
+            fake_github.reset(fixture | {"comments": snapshot["comments"], "checks": checks})
 
-    assert len(live_bodies) == 2
-    assert f"[Logs]({FORMAT_URL})" in live_bodies[1]
+    watch_workflow_run(port, event, sleep=advance)
+
+    assert len(live_bodies) == 3
+    format_url = f"{RUN_URL}/job/201" if full else FORMAT_URL
+    assert f"[Logs]({format_url})" in live_bodies[1]
     assert f"[Logs]({RUN_URL}/job/202)" in live_bodies[1]
 
 

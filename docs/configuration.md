@@ -43,6 +43,14 @@ provider:
 Changing `runtime.upload-artifact-action` changes the graph digest and regenerates both execution
 workflows. The publisher workflow does not execute the upload action.
 
+## GitHub reruns
+
+GitHub emits `workflow_run.requested` only for the first attempt. The default publisher watches
+`in_progress` instead on full and failed-job reruns. It waits for the workflow to complete before
+publishing final results because GitHub can list completed jobs from earlier attempts while new
+jobs are still starting. To upgrade, pin `runtime.publisher-action` to a revision with rerun
+support, regenerate with `qg generate`, and merge the publisher workflow into the default branch.
+
 ## Scheduled GitHub publication (opt-in)
 
 To replace `workflow_run`, set `provider.configuration.runtime.publication: scheduled`, and
@@ -54,7 +62,7 @@ The setting changes only the publisher, not read-only execution workflows or art
 Omitting it (or selecting `workflow-run`) retains the existing publisher.
 
 GitHub schedules a tick every five minutes; ticks can be delayed, dropped or disabled by
-GitHub. There is no immediate requested/completed notification in this mode. A tick samples
+GitHub. There is no immediate workflow event notification in this mode. A tick samples
 open PRs targeting the repository default branch, posts progress for active executions, and
 publishes completed results using the same artifact admission and base governance as the event
 publisher. It neither dispatches work from the PR nor accepts caller-supplied run IDs.
