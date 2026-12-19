@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, cast
 
 from qg_github.approvals import approval_ledger
 from qg_github.artifacts import ArtifactError, ArtifactExpectation
-from qg_github.comments import find_managed_comment, upsert_managed_comment
+from qg_github.comments import find_managed_comment, upsert_managed_comment, write_managed_comment
 from qg_github.compiler import compile_graph
 from qg_github.dashboard import (
     DASHBOARD_MARKER,
@@ -205,11 +205,28 @@ def watch_workflow_run(
 
     while not publish_workflow_jobs(port, number, nodes, run, is_current=is_current):
         sleep(poll_interval)
-    return (
+    outcome = (
         _publish_completed_workflow_run(port, event, number, pull, graph)
         if is_current()
         else PublicationOutcome(published=False)
     )
+    if not outcome.published:
+        _retire_superseded_check(port, run)
+    return outcome
+
+
+def _retire_superseded_check(port: GitHubPort, run: DashboardRun) -> None:
+    check = _existing_check(port, run.head_sha, f"quality-graph:{run.id}:{run.attempt}")
+    if check and check.get("status") == "in_progress":
+        identifier = JSON.integer(check.get("id"), "check run id")
+        port.request(
+            "PATCH",
+            f"/check-runs/{identifier}",
+            {
+                "status": "completed",
+                "conclusion": "cancelled",
+            },
+        )
 
 
 def publish_workflow_jobs(
@@ -245,7 +262,9 @@ def publish_workflow_jobs(
         managed_labels=tuple(sorted(previous_labels)),
         job_urls=_workflow_job_urls(selected, run),
     )
-    upsert_managed_comment(port, number, DASHBOARD_MARKER, render_dashboard(model))
+    if not is_current():
+        return True
+    write_managed_comment(port, number, DASHBOARD_MARKER, render_dashboard(model), existing)
     return False
 
 

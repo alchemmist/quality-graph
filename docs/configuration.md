@@ -48,8 +48,10 @@ workflows. The publisher workflow does not execute the upload action.
 GitHub emits `workflow_run.requested` only for the first attempt. The default publisher watches
 `in_progress` instead on full and failed-job reruns. It waits for the workflow to complete before
 publishing final results because GitHub can list completed jobs from earlier attempts while new
-jobs are still starting. To upgrade, pin `runtime.publisher-action` to a revision with rerun
-support, regenerate with `qg generate`, and merge the publisher workflow into the default branch.
+jobs are still starting. Upgrade the CLI and GitHub provider to a revision with rerun support
+before regenerating: the installed provider supplies the workflow template. Pin
+`runtime.publisher-action` to that revision and keep `runtime.action` unchanged. Run `qg generate`
+and `qg validate`, then merge the declaration and publisher workflow into the default branch.
 
 ## Scheduled GitHub publication (opt-in)
 

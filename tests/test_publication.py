@@ -252,8 +252,25 @@ def test_requested_event_does_not_finalize_after_becoming_superseded() -> None:
         {"jobs": [{"name": "Formatting", "status": "in_progress"}]},
     )
 
+    check = {
+        "id": 100,
+        "external_id": "quality-graph:10:1",
+        "status": "in_progress",
+        "app": {"slug": "github-actions"},
+    }
+    port.enqueue(
+        "GET",
+        f"/commits/{'a' * 40}/check-runs?check_name=Quality%20Graph&filter=all&per_page=100",
+        {"check_runs": [check]},
+    )
+    port.enqueue("PATCH", "/check-runs/100", {})
     outcome = watch_workflow_run(port, event("requested"), sleep=lambda _: None)
 
+    assert port.requests[-1] == (
+        "PATCH",
+        "/check-runs/100",
+        {"status": "completed", "conclusion": "cancelled"},
+    )
     assert outcome == PublicationOutcome(published=False)
     assert all("comments" not in request[1] for request in port.requests)
 
@@ -372,6 +389,8 @@ def test_job_coordinator_does_not_overwrite_terminal_or_superseded_state() -> No
     interleaved.enqueue("PATCH", "/issues/comments/5", {"id": 5, "body": "final"})
 
     def final_published() -> bool:
+        if not any(path == comments for _, path, _ in interleaved.requests):
+            return True
         upsert_managed_comment(interleaved, 42, "dashboard", "FINAL")
         return False
 

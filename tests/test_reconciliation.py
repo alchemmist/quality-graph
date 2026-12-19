@@ -449,6 +449,14 @@ def test_fork_publishers_verify_before_writing(mode: str) -> None:
         set_response(port, RUNS, {"total_count": 1, "workflow_runs": [run]})
     set_response(port, "/actions/runs/10", run)
     set_response(port, "/actions/runs/10/artifacts?per_page=100&page=1", {"artifacts": []})
+
+    def finish(_: float) -> None:
+        for attempt in (1, 2):
+            set_response(
+                port, f"/actions/runs/10/attempts/{attempt}/jobs?per_page=100&page=1", {"jobs": []}
+            )
+        set_response(port, "/actions/runs/10", run | {"status": "completed"})
+
     if mode == "scheduled":
         reconcile_open_pulls(port, "main")
     else:
@@ -459,8 +467,11 @@ def test_fork_publishers_verify_before_writing(mode: str) -> None:
                 "workflow_run": run,
                 "action": mode,
             },
+            sleep=finish,
         )
-    assert sum(path == "/graphql" for _, path, _ in port.requests) == 2
+    assert sum(path == "/graphql" for _, path, _ in port.requests) == (
+        4 if mode == "in_progress" else 2
+    )
     assert any(
         method == "POST" and path == "/issues/42/comments" for method, path, _ in port.requests
     )
@@ -521,3 +532,16 @@ def test_fork_event_rejects_untrusted_repository_and_same_repo_source() -> None:
         port, payload | {"workflow_run": FORK_RUN | {"head_repository": TARGET_REPO}}
     )
     assert not port.requests
+
+
+def test_fork_rerun_rejects_another_attempt() -> None:
+    port = fork_setup()
+    assert reconcile_fork_event(
+        port,
+        {
+            "repository": TARGET_REPO | {"default_branch": "main"},
+            "workflow_run": FORK_RUN | {"run_attempt": 2},
+            "action": "in_progress",
+        },
+    )
+    assert not any(path == "/check-runs" for _, path, _ in port.requests)

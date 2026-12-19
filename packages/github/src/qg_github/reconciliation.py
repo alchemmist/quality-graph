@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import quote
@@ -12,11 +13,16 @@ import yaml
 
 from qg_github.fork_runs import fork_pull, stable_base
 from qg_github.github import GITHUB_PAGE_SIZE, GitHubError, GitHubPort, paged
-from qg_github.publication import PullRequestState, WorkflowRunEvent, reconcile_publication
+from qg_github.publication import (
+    PUBLISH_POLL_INTERVAL_SECONDS,
+    PullRequestState,
+    WorkflowRunEvent,
+    reconcile_publication,
+)
 from quality_graph_core.json_values import JSON
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
     from pathlib import Path
 
     from quality_graph_core.result import JsonValue
@@ -102,6 +108,10 @@ def _reconcile_pull(port: GitHubPort, branch: str, number: int, sample: _Sample)
     candidate = _candidate(port, branch, number, sample)
     if isinstance(candidate, str):
         return candidate
+    return _publish_candidate(port, branch, number, candidate)
+
+
+def _publish_candidate(port: GitHubPort, branch: str, number: int, candidate: _Candidate) -> str:
     return reconcile_publication(
         port,
         candidate.event,
@@ -208,7 +218,9 @@ def _matches_run(
     )
 
 
-def reconcile_fork_event(port: GitHubPort, event: dict[str, JsonValue]) -> bool:
+def reconcile_fork_event(
+    port: GitHubPort, event: dict[str, JsonValue], *, sleep: Callable[[float], None] = time.sleep
+) -> bool:
     """Route empty-association workflow events through the revalidating candidate publisher."""
     run = event.get("workflow_run")
     if not isinstance(run, dict) or run.get("pull_requests") != []:
@@ -226,16 +238,14 @@ def reconcile_fork_event(port: GitHubPort, event: dict[str, JsonValue]) -> bool:
     pull = fork_pull(port, run)
     if pull is not None:
         number = JSON.integer(pull.get("number"), "PR number")
-        candidate = _candidate(port, branch, number)
-        if (
-            isinstance(candidate, _Candidate)
-            and candidate.event.id == run.get("id")
-            and candidate.event.attempt == run.get("run_attempt")
-        ):
-            reconcile_publication(
-                port,
-                candidate.event,
-                candidate.pull,
-                is_current=lambda: candidate == _candidate(port, branch, number),
-            )
+        while isinstance(candidate := _candidate(port, branch, number), _Candidate):
+            if (candidate.event.id, candidate.event.attempt) != (
+                run.get("id"),
+                run.get("run_attempt"),
+            ):
+                break
+            _publish_candidate(port, branch, number, candidate)
+            if event.get("action") != "in_progress" or candidate.event.action == "completed":
+                break
+            sleep(PUBLISH_POLL_INTERVAL_SECONDS)
     return True
