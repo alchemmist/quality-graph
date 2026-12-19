@@ -79,8 +79,15 @@ def upsert_managed_comment(
     bot_logins: Iterable[str] = (DEFAULT_BOT_LOGIN,),
 ) -> ManagedComment:
     """Create or replace one trusted managed comment."""
-    rendered = bounded_comment(name, body)
     existing = find_managed_comment(port, number, name, bot_logins=bot_logins)
+    return write_managed_comment(port, number, name, body, existing)
+
+
+def write_managed_comment(
+    port: GitHubPort, number: int, name: str, body: str, existing: ManagedComment | None
+) -> ManagedComment:
+    """Write using a previously verified comment without another lookup."""
+    rendered = bounded_comment(name, body)
     if existing is None:
         response = port.request("POST", f"/issues/{number}/comments", {"body": rendered})
     elif existing.body == rendered:

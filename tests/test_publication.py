@@ -252,8 +252,25 @@ def test_requested_event_does_not_finalize_after_becoming_superseded() -> None:
         {"jobs": [{"name": "Formatting", "status": "in_progress"}]},
     )
 
+    check = {
+        "id": 100,
+        "external_id": "quality-graph:10:1",
+        "status": "in_progress",
+        "app": {"slug": "github-actions"},
+    }
+    port.enqueue(
+        "GET",
+        f"/commits/{'a' * 40}/check-runs?check_name=Quality%20Graph&filter=all&per_page=100",
+        {"check_runs": [check]},
+    )
+    port.enqueue("PATCH", "/check-runs/100", {})
     outcome = watch_workflow_run(port, event("requested"), sleep=lambda _: None)
 
+    assert port.requests[-1] == (
+        "PATCH",
+        "/check-runs/100",
+        {"status": "completed", "conclusion": "cancelled"},
+    )
     assert outcome == PublicationOutcome(published=False)
     assert all("comments" not in request[1] for request in port.requests)
 
@@ -372,6 +389,8 @@ def test_job_coordinator_does_not_overwrite_terminal_or_superseded_state() -> No
     interleaved.enqueue("PATCH", "/issues/comments/5", {"id": 5, "body": "final"})
 
     def final_published() -> bool:
+        if not any(path == comments for _, path, _ in interleaved.requests):
+            return True
         upsert_managed_comment(interleaved, 42, "dashboard", "FINAL")
         return False
 
@@ -395,6 +414,8 @@ def test_job_coordinator_does_not_overwrite_terminal_or_superseded_state() -> No
     "event_value",
     [
         event("completed"),
+        event("in_progress"),
+        event("requested") | {"workflow_run": {**event()["workflow_run"], "run_attempt": 2}},
         event("requested") | {"workflow_run": {**event()["workflow_run"], "event": "push"}},
     ],
 )
@@ -403,6 +424,20 @@ def test_watcher_ignores_non_requested_pull_runs(event_value: dict[str, JsonValu
 
     assert watch_workflow_run(port, event_value).published is False
     assert port.requests == []
+
+
+def test_delayed_rerun_watcher_cannot_reopen_a_completed_check() -> None:
+    port = MemoryGitHubPort()
+    check = {
+        "id": 100,
+        "external_id": "quality-graph:10:2",
+        "app": {"slug": "github-actions"},
+        "status": "completed",
+    }
+    configure_publication(port, check_runs=[check])
+    retry = event() | {"workflow_run": {**event()["workflow_run"], "run_attempt": 2}}
+    assert not watch_workflow_run(port, retry).published
+    assert all(method == "GET" for method, _, _ in port.requests)
 
 
 def test_watcher_rejects_unassociated_stale_and_superseded_runs() -> None:
@@ -763,3 +798,15 @@ def test_publisher_rejects_invalid_base_configuration_encoding() -> None:
 
     with pytest.raises(ValueError, match="base64"):
         publish_workflow_run(port, event("completed"))
+
+
+def test_completed_attempt_superseded_during_artifact_collection_writes_nothing() -> None:
+    port = MemoryGitHubPort()
+    configure_publication(port)
+    retry = {"id": 10, "run_attempt": 2, "pull_requests": [{"number": 42}]}
+    port.enqueue("GET", RUNS_PATH, {"workflow_runs": [retry]})
+    port.enqueue("GET", "/actions/runs/10/artifacts?per_page=100&page=1", {"artifacts": []})
+    port.enqueue("GET", JOBS_PATH, {"jobs": []})
+
+    assert not publish_workflow_run(port, event("completed")).published
+    assert all(method == "GET" for method, _, _ in port.requests)

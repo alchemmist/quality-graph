@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, cast
 
 from qg_github.approvals import approval_ledger
 from qg_github.artifacts import ArtifactError, ArtifactExpectation
-from qg_github.comments import find_managed_comment, upsert_managed_comment
+from qg_github.comments import find_managed_comment, upsert_managed_comment, write_managed_comment
 from qg_github.compiler import compile_graph
 from qg_github.dashboard import (
     DASHBOARD_MARKER,
@@ -141,6 +141,8 @@ def _publish_completed_workflow_run(
         pull,
         run,
     )
+    if not _is_latest_run(port, event, number):
+        return PublicationOutcome(published=False)
     return _write_publication(port, graph, number, model, effective_results)
 
 
@@ -177,10 +179,9 @@ def watch_workflow_run(
 ) -> PublicationOutcome:
     """Serialize live dashboard updates from authoritative GitHub job state."""
     event = WorkflowRunEvent.from_value(event_value)
-    if event.event != "pull_request" or event.action != "requested":
-        return PublicationOutcome(published=False)
+    start_action = "in_progress" if event.attempt > 1 else "requested"
     number = event.pull_request
-    if number is None:
+    if event.event != "pull_request" or event.action != start_action or number is None:
         return PublicationOutcome(published=False)
     pull = _pull_request(port, number)
     if event.pull_head_sha is not None and event.pull_head_sha != pull.head_sha:
@@ -196,18 +197,36 @@ def watch_workflow_run(
         return PublicationOutcome(published=False)
     nodes = tuple(DashboardNode(node.id, node.title) for node in projected.nodes)
     run = DashboardRun(event.id, event.attempt, pull.head_sha, event.url)
-    _publish_check(port, pending_dashboard(projected, run))
+    if not _publish_check(port, pending_dashboard(projected, run)):
+        return PublicationOutcome(published=False)
 
     def is_current() -> bool:
         return _is_latest_run(port, event, number)
 
     while not publish_workflow_jobs(port, number, nodes, run, is_current=is_current):
         sleep(poll_interval)
-    return (
+    outcome = (
         _publish_completed_workflow_run(port, event, number, pull, graph)
         if is_current()
         else PublicationOutcome(published=False)
     )
+    if not outcome.published:
+        _retire_superseded_check(port, run)
+    return outcome
+
+
+def _retire_superseded_check(port: GitHubPort, run: DashboardRun) -> None:
+    check = _existing_check(port, run.head_sha, f"quality-graph:{run.id}:{run.attempt}")
+    if check and check.get("status") == "in_progress":
+        identifier = JSON.integer(check.get("id"), "check run id")
+        port.request(
+            "PATCH",
+            f"/check-runs/{identifier}",
+            {
+                "status": "completed",
+                "conclusion": "cancelled",
+            },
+        )
 
 
 def publish_workflow_jobs(
@@ -222,11 +241,8 @@ def publish_workflow_jobs(
     jobs = _workflow_jobs(port, run.id)
     selected = _workflow_node_jobs(nodes, jobs, run)
     statuses = {node_id: _workflow_job_status(job) for node_id, job in selected.items()}
-    current_attempt = run.attempt == 1 or any(
-        job.get("run_attempt") == run.attempt for job in selected.values()
-    )
     terminal = (
-        current_attempt
+        run.attempt == 1
         and len(statuses) == len(nodes)
         and all(
             status not in {ResultStatus.WAITING, ResultStatus.IN_PROGRESS}
@@ -235,9 +251,7 @@ def publish_workflow_jobs(
     )
     if terminal or not is_current():
         return True
-    if (len(statuses) < len(nodes) or not current_attempt) and _workflow_run_completed(
-        port, run.id
-    ):
+    if (len(statuses) < len(nodes) or run.attempt > 1) and _workflow_run_completed(port, run.id):
         return True
     existing = find_managed_comment(port, number, DASHBOARD_MARKER)
     previous_labels = parse_label_state(existing.body) if existing is not None else frozenset()
@@ -248,8 +262,10 @@ def publish_workflow_jobs(
         managed_labels=tuple(sorted(previous_labels)),
         job_urls=_workflow_job_urls(selected, run),
     )
-    upsert_managed_comment(port, number, DASHBOARD_MARKER, render_dashboard(model))
-    return terminal
+    if not is_current():
+        return True
+    write_managed_comment(port, number, DASHBOARD_MARKER, render_dashboard(model), existing)
+    return False
 
 
 def _workflow_run_completed(port: GitHubPort, run_id: int) -> bool:
@@ -470,7 +486,8 @@ def _repository_file(port: GitHubPort, path: str, ref: str) -> str:
         raise ValueError(message) from error
 
 
-def _publish_check(port: GitHubPort, model: DashboardModel) -> None:
+def _publish_check(port: GitHubPort, model: DashboardModel) -> bool:
+    """Reject delayed watcher starts that would reopen a completed attempt."""
     completed = model.status not in {ResultStatus.WAITING, ResultStatus.IN_PROGRESS}
     external_id = f"quality-graph:{model.run_id}:{model.run_attempt}"
     payload: dict[str, JsonValue] = {
@@ -490,11 +507,12 @@ def _publish_check(port: GitHubPort, model: DashboardModel) -> None:
     check_id = JSON.optional_integer(existing.get("id"), "check run id") if existing else None
     if check_id is None:
         port.request("POST", "/check-runs", payload)
-        return
-    if not completed and existing and existing.get("status") == "in_progress":
-        return
+        return True
+    if not completed and existing and existing.get("status") in {"in_progress", "completed"}:
+        return existing.get("status") == "in_progress"
     update = {key: value for key, value in payload.items() if key != "head_sha"}
     port.request("PATCH", f"/check-runs/{check_id}", update)
+    return True
 
 
 def _existing_check(port: GitHubPort, sha: str, external_id: str) -> dict[str, JsonValue] | None:

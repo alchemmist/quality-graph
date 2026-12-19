@@ -293,7 +293,7 @@ def test_watcher_uses_same_attempt_admission(fake_github: FakeGitHubScenario, at
     run = cast("list[JsonValue]", payload["workflow_runs"])[0]
     outcome = watch_workflow_run(
         HttpGitHubPort("owner/repository", "token", base_url=fake_github.base_url),
-        {"action": "requested", "workflow_run": run},
+        {"action": "in_progress", "workflow_run": run},
         sleep=lambda _: None,
     )
     assert outcome.status is (ResultStatus.PASSED if attempt == 3 else ResultStatus.FAILED)
