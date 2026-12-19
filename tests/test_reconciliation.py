@@ -440,10 +440,13 @@ def fork_setup() -> MemoryGitHubPort:
     return port
 
 
-@pytest.mark.parametrize("mode", ["scheduled", "requested", "completed"])
+@pytest.mark.parametrize("mode", ["scheduled", "requested", "in_progress", "completed"])
 def test_fork_publishers_verify_before_writing(mode: str) -> None:
     port = fork_setup()
     run = FORK_RUN | {"status": "queued" if mode == "requested" else "completed"}
+    if mode == "in_progress":
+        run = FORK_RUN | {"status": "in_progress", "run_attempt": 2}
+        set_response(port, RUNS, {"total_count": 1, "workflow_runs": [run]})
     set_response(port, "/actions/runs/10", run)
     set_response(port, "/actions/runs/10/artifacts?per_page=100&page=1", {"artifacts": []})
     if mode == "scheduled":

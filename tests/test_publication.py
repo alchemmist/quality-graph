@@ -203,22 +203,41 @@ def test_requested_event_finalizes_after_every_node_is_terminal() -> None:
     assert check[2]["conclusion"] == "success"
 
 
-def test_requested_event_polls_until_jobs_finish() -> None:
+@pytest.mark.parametrize(("action", "attempt"), [("requested", 1), ("in_progress", 2)])
+def test_watcher_polls_until_jobs_finish(action: str, attempt: int) -> None:
     port = MemoryGitHubPort()
-    configure_publication(port)
+    configure_publication(
+        port,
+        check_runs=[
+            {
+                "id": 99,
+                "app": {"slug": "github-actions"},
+                "external_id": "quality-graph:10:1",
+                "status": "completed",
+                "conclusion": "failure",
+            }
+        ]
+        if attempt > 1
+        else [],
+    )
     port.enqueue(
         "GET",
         JOBS_PATH,
         {
             "jobs": [
                 {"name": "Formatting", "status": "in_progress"},
-                {"name": "Lint", "status": "queued"},
+                {"name": "Lint", "run_attempt": attempt, "status": "queued"},
             ]
         },
         {
             "jobs": [
                 {"name": "Formatting", "status": "completed", "conclusion": "success"},
-                {"name": "Lint", "status": "completed", "conclusion": "success"},
+                {
+                    "name": "Lint",
+                    "run_attempt": attempt,
+                    "status": "completed",
+                    "conclusion": "success",
+                },
             ]
         },
     )
@@ -233,7 +252,22 @@ def test_requested_event_polls_until_jobs_finish() -> None:
     port.enqueue("GET", "/actions/runs/10/artifacts?per_page=100&page=1", {"artifacts": []})
     sleeps: list[float] = []
 
-    watch_workflow_run(port, event("requested"), sleep=sleeps.append)
+    if attempt > 1:
+        for number in (2, 1):
+            port.enqueue(
+                "GET", f"/actions/runs/10/attempts/{number}/jobs?per_page=100&page=1", {"jobs": []}
+            )
+    start = event(action)
+    run = start["workflow_run"]
+    assert isinstance(run, dict)
+    run["run_attempt"] = attempt
+    watch_workflow_run(port, start, sleep=sleeps.append)
+    first = next(
+        body for method, path, body in port.requests if method == "POST" and path == "/check-runs"
+    )
+    assert first["status"] == "in_progress"
+    assert first["external_id"] == f"quality-graph:10:{attempt}"
+    assert "conclusion" not in first
 
     assert sleeps == [30.0]
 
@@ -395,10 +429,13 @@ def test_job_coordinator_does_not_overwrite_terminal_or_superseded_state() -> No
     "event_value",
     [
         event("completed"),
+        event("in_progress"),
         event("requested") | {"workflow_run": {**event()["workflow_run"], "event": "push"}},
     ],
 )
-def test_watcher_ignores_non_requested_pull_runs(event_value: dict[str, JsonValue]) -> None:
+def test_watcher_ignores_non_start_events_and_duplicate_first_attempt(
+    event_value: dict[str, JsonValue],
+) -> None:
     port = MemoryGitHubPort()
 
     assert watch_workflow_run(port, event_value).published is False

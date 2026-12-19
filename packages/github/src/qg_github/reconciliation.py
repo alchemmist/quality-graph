@@ -218,7 +218,7 @@ def reconcile_fork_event(port: GitHubPort, event: dict[str, JsonValue]) -> bool:
         not isinstance(repository, dict)
         or repository.get("full_name") != port.repository
         or run.get("event") != "pull_request"
-        or event.get("action") not in {"requested", "completed"}
+        or event.get("action") not in {"requested", "in_progress", "completed"}
     ):
         return True
     branch = JSON.string(repository.get("default_branch"), "default branch")

@@ -177,7 +177,8 @@ def watch_workflow_run(
 ) -> PublicationOutcome:
     """Serialize live dashboard updates from authoritative GitHub job state."""
     event = WorkflowRunEvent.from_value(event_value)
-    if event.event != "pull_request" or event.action != "requested":
+    retry_started = event.action == "in_progress" and event.attempt > 1
+    if event.event != "pull_request" or not (event.action == "requested" or retry_started):
         return PublicationOutcome(published=False)
     number = event.pull_request
     if number is None:

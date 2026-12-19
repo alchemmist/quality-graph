@@ -43,6 +43,12 @@ provider:
 Changing `runtime.upload-artifact-action` changes the graph digest and regenerates both execution
 workflows. The publisher workflow does not execute the upload action.
 
+The default GitHub publisher starts watching on `workflow_run.requested` for the first attempt.
+GitHub [skips `requested` for reruns](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run),
+so later attempts start watching on `workflow_run.in_progress`. The aggregate check and dashboard
+then track the new attempt while jobs run. To adopt this behavior, update the publisher action pin
+and regenerate the publisher workflow with the matching compiler.
+
 ## Scheduled GitHub publication (opt-in)
 
 To replace `workflow_run`, set `provider.configuration.runtime.publication: scheduled`, and
