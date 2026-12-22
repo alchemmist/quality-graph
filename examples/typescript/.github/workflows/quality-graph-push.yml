@@ -32,7 +32,7 @@ jobs:
       - name: Collect TypeScript result
         id: quality-result
         if: always()
-        uses: alchemmist/quality-graph@959a7273581b8ad2845f8887bf9f13f00b617f0f
+        uses: alchemmist/quality-graph@f761872f667fac80fdb189fdb2138b21fcf3aaa6
         with:
           operation: collect
           node-id: type
@@ -40,7 +40,7 @@ jobs:
           adapter: exit-code
           report-path: ''
           command-outcome: ${{ steps.quality-command.outcome }}
-          graph-digest: a0f003cd58f2a286a39ec33391c51289148a997a49e2e47246cbb353851dcf44
+          graph-digest: 1ba136d337b8cd994f88a36d8ec52288d73921870d4214a07ad3d8cb1faf47e1
           approval-findings: 'true'
           approval-files: 'false'
           approval-node: 'false'
@@ -79,7 +79,7 @@ jobs:
       - name: Collect Vitest result
         id: quality-result
         if: always()
-        uses: alchemmist/quality-graph@959a7273581b8ad2845f8887bf9f13f00b617f0f
+        uses: alchemmist/quality-graph@f761872f667fac80fdb189fdb2138b21fcf3aaa6
         with:
           operation: collect
           node-id: test
@@ -87,7 +87,7 @@ jobs:
           adapter: junit
           report-path: reports/vitest.xml
           command-outcome: ${{ steps.quality-command.outcome }}
-          graph-digest: a0f003cd58f2a286a39ec33391c51289148a997a49e2e47246cbb353851dcf44
+          graph-digest: 1ba136d337b8cd994f88a36d8ec52288d73921870d4214a07ad3d8cb1faf47e1
           approval-findings: 'true'
           approval-files: 'false'
           approval-node: 'false'

@@ -6,8 +6,8 @@ provider:
     merge:
       required: true
     runtime:
-      action: alchemmist/quality-graph@959a7273581b8ad2845f8887bf9f13f00b617f0f
-      publisher-action: alchemmist/quality-graph@f118001cdf3353e03a7c4b643c7ba215e8cab24f
+      action: alchemmist/quality-graph@f761872f667fac80fdb189fdb2138b21fcf3aaa6
+      publisher-action: alchemmist/quality-graph@f761872f667fac80fdb189fdb2138b21fcf3aaa6
 profiles:
   default:
     runner: ubuntu-latest
