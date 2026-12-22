@@ -436,7 +436,11 @@ def fork_setup() -> MemoryGitHubPort:
     set_response(port, "/actions/runs/10", FORK_RUN)
     set_response(port, SOURCE_PULLS, [FORK_PULL])
     set_response(port, ACTIVITY, [TIP])
-    port.enqueue("POST", "/graphql", {"data": {"node": {"timelineItems": {"totalCount": 0}}}})
+    port.enqueue(
+        "POST",
+        "/graphql",
+        {"data": {"node": {"timelineItems": {"totalCount": 13, "filteredCount": 0}}}},
+    )
     return port
 
 
@@ -469,6 +473,9 @@ def test_fork_publishers_verify_before_writing(mode: str) -> None:
             },
             sleep=finish,
         )
+    assert all(
+        "filteredCount" in body["query"] for _, path, body in port.requests if path == "/graphql"
+    )
     assert sum(path == "/graphql" for _, path, _ in port.requests) == (
         4 if mode == "in_progress" else 2
     )
@@ -502,7 +509,7 @@ def test_fork_publishers_verify_before_writing(mode: str) -> None:
         (ACTIVITY, [TIP | {"after": HEAD}]),
         (ACTIVITY, [TIP | {"ref": "refs/heads/dev"}]),
         ("/graphql", {"errors": []}),
-        ("/graphql", {"data": {"node": {"timelineItems": {"totalCount": 1}}}}),
+        ("/graphql", {"data": {"node": {"timelineItems": {"totalCount": 1, "filteredCount": 1}}}}),
         ("/actions/runs/10", FORK_RUN | {"created_at": "2025-01-01T00:00:00Z"}),
     ],
 )

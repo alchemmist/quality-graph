@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 UTC_SECOND = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 HISTORY = (
     "query($id:ID!){node(id:$id){... on PullRequest{"
-    "timelineItems(itemTypes:[BASE_REF_CHANGED_EVENT,BASE_REF_DELETED_EVENT],first:1){totalCount}}}}"
+    "timelineItems(itemTypes:[BASE_REF_CHANGED_EVENT,BASE_REF_DELETED_EVENT],first:1){filteredCount}}}}"
 )
 
 
@@ -88,6 +88,6 @@ def stable_base(
     if not isinstance(response, dict) or "errors" in response:
         return False
     value: JsonValue = response
-    for key in ("data", "node", "timelineItems", "totalCount"):
+    for key in ("data", "node", "timelineItems", "filteredCount"):
         value = value.get(key) if isinstance(value, dict) else None
     return type(value) is int and value == 0
