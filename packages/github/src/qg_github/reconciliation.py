@@ -18,6 +18,7 @@ from qg_github.publication import (
     PullRequestState,
     WorkflowRunEvent,
     reconcile_publication,
+    retire_pending_check,
 )
 from quality_graph_core.json_values import JSON
 
@@ -31,6 +32,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 WORKFLOW_PATH = ".github/workflows/quality-graph.yml"
 RUN_STATUSES = ("queued", "in_progress", "completed", "waiting", "requested", "pending")
 SEARCH_RUN_LIMIT = 1_000
+UNVERIFIED_BASE = "skipped | Unverified fork base history | Synchronize the PR and start a new run"
 
 
 def default_branch_for_event(
@@ -154,13 +156,23 @@ def _candidate(
     run = port.request("GET", f"/actions/runs/{latest[0]}")
     if not isinstance(run, dict) or (run.get("id"), run.get("run_attempt")) != latest:
         return "deferred | Run attempt changed or unavailable | Retry reconciliation"
-    if run.get("pull_requests") == []:
+    return _verify_run(port, branch, state, pull, run)
+
+
+def _verify_run(
+    port: GitHubPort,
+    branch: str,
+    state: PullRequestState,
+    pull: dict[str, JsonValue],
+    run: dict[str, JsonValue],
+) -> _Candidate | str:
+    fork = run.get("pull_requests") == []
+    if fork:
         associated = fork_pull(port, run)
         if (
             associated is not None
-            and associated.get("number") == number
+            and associated.get("number") == state.number
             and associated.get("node_id") == pull.get("node_id")
-            and stable_base(port, pull, run, branch, base_sha)
         ):
             run = run | {"pull_requests": [pull]}
     if not _matches_run(run, port.repository, state, branch):
@@ -170,6 +182,8 @@ def _candidate(
             else "Run identity mismatch"
         )
         return f"skipped | {reason} | Inspect workflow and PR metadata"
+    if fork and not stable_base(port, pull, run, branch, state.base_sha):
+        return UNVERIFIED_BASE
     event = WorkflowRunEvent.from_value({"action": run["status"], "workflow_run": run})
     return _Candidate(state, event)
 
@@ -259,4 +273,12 @@ def reconcile_fork_event(
             if event.get("action") != "in_progress" or candidate.event.action == "completed":
                 break
             sleep(PUBLISH_POLL_INTERVAL_SECONDS)
+        if candidate == UNVERIFIED_BASE and event.get("action") == "completed":
+            logging.getLogger(__name__).warning("PR #%s: %s", number, UNVERIFIED_BASE)
+            retire_pending_check(
+                port,
+                JSON.string(run.get("head_sha"), "head SHA"),
+                JSON.integer(run.get("id"), "run id"),
+                JSON.integer(run.get("run_attempt"), "attempt"),
+            )
     return True

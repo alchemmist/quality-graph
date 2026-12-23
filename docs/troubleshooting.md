@@ -99,7 +99,11 @@ branch. They check repository IDs, head SHA, latest run attempt, base branch
 activity and PR target history, then repeat the checks before writing. A PR
 artifact, branch name or matching commit alone cannot authorize publication.
 
-If the base tip moved after the run was created, synchronize the PR and trigger
+Later pushes and PR merges do not invalidate a fork run when the latest 100 branch
+activity entries prove an unbroken chain back to the PR base SHA at run creation.
+The publisher still reads policy at that original SHA. If the history is incomplete,
+rewritten or ambiguous, the completion handler cancels a matching pending check
+rather than publishing success. Synchronize the PR and trigger
 **a new run**, not another attempt of the old run. If the branch was reused for
 multiple PRs or the PR was retargeted, use a fresh branch and PR. Missing or
 inconclusive GitHub metadata does not grant permission to publish.

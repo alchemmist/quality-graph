@@ -426,8 +426,22 @@ FORK_RUN = RUN | {
     "pull_requests": [],
 }
 SOURCE_PULLS = "/pulls?state=all&head=fork%3Afeature%2Fone&per_page=100&page=1"
-ACTIVITY = "/activity?ref=refs%2Fheads%2Fmain&direction=desc&per_page=1"
+ACTIVITY = "/activity?ref=refs%2Fheads%2Fmain&direction=desc&per_page=100"
 TIP = {"ref": "refs/heads/main", "after": BASE, "timestamp": "2026-01-01T00:00:00Z"}
+
+
+PUSH = TIP | {
+    "activity_type": "push",
+    "timestamp": "2026-01-04T00:00:00Z",
+    "before": BASE,
+    "after": "e" * 40,
+}
+MERGE = PUSH | {
+    "activity_type": "pr_merge",
+    "timestamp": "2026-01-05T00:00:00Z",
+    "before": "e" * 40,
+    "after": "f" * 40,
+}
 
 
 def fork_setup() -> MemoryGitHubPort:
@@ -435,7 +449,7 @@ def fork_setup() -> MemoryGitHubPort:
     set_response(port, "/pulls/42", FORK_PULL)
     set_response(port, "/actions/runs/10", FORK_RUN)
     set_response(port, SOURCE_PULLS, [FORK_PULL])
-    set_response(port, ACTIVITY, [TIP])
+    set_response(port, ACTIVITY, [MERGE, PUSH, TIP])
     port.enqueue(
         "POST",
         "/graphql",
@@ -505,6 +519,13 @@ def test_fork_publishers_verify_before_writing(mode: str) -> None:
             ],
         ),
         (ACTIVITY, []),
+        (ACTIVITY, None),
+        (ACTIVITY, [PUSH]),
+        (ACTIVITY, [MERGE, TIP]),
+        (ACTIVITY, [PUSH | {"activity_type": "force_push"}, TIP]),
+        (ACTIVITY, [PUSH | {"before": None}, TIP]),
+        (ACTIVITY, [PUSH | {"timestamp": "bad"}, TIP]),
+        (ACTIVITY, [MERGE | {"timestamp": "2026-01-03T08:00:00Z"}, PUSH, TIP]),
         (ACTIVITY, [TIP | {"timestamp": FORK_RUN["created_at"]}]),
         (ACTIVITY, [TIP | {"after": HEAD}]),
         (ACTIVITY, [TIP | {"ref": "refs/heads/dev"}]),
@@ -595,3 +616,30 @@ def test_fork_command_rejects_snapshot_changed_during_admission() -> None:
     set_response(port, "/pulls/42", stale, FORK_PULL)
     assert not handle_command(port, direct_event()).changed
     assert "Command not applied" in port.requests[-2][2]["body"]
+
+
+@pytest.mark.parametrize("status", ["completed", "in_progress"])
+def test_completed_fork_without_base_proof_retires_only_pending_attempt(status: str) -> None:
+    port = fork_setup()
+    set_response(port, ACTIVITY, [MERGE, TIP])
+    set_response(port, CHECKS, {"check_runs": [COMPLETED | {"status": status}]})
+    port.enqueue("PATCH", "/check-runs/123", None)
+    assert reconcile_fork_event(
+        port,
+        {
+            "repository": TARGET_REPO | {"default_branch": "main"},
+            "workflow_run": FORK_RUN,
+            "action": "completed",
+        },
+    )
+    writes = [r for r in port.requests if r[0] != "GET"]
+    expected = [("PATCH", "/check-runs/123", {"status": "completed", "conclusion": "cancelled"})]
+    assert writes == (expected if status == "in_progress" else [])
+    assert not port.downloaded
+
+
+def test_fork_with_unchanged_tip_still_admits_commands() -> None:
+    port = fork_command_port()
+    set_response(port, ACTIVITY, [TIP])
+    handle_command(port, direct_event("/qg status"))
+    assert "Run #100, attempt 1" in port.requests[-2][2]["body"]

@@ -211,12 +211,13 @@ def watch_workflow_run(
         else PublicationOutcome(published=False)
     )
     if not outcome.published:
-        _retire_superseded_check(port, run)
+        retire_pending_check(port, run.head_sha, run.id, run.attempt)
     return outcome
 
 
-def _retire_superseded_check(port: GitHubPort, run: DashboardRun) -> None:
-    check = _existing_check(port, run.head_sha, f"quality-graph:{run.id}:{run.attempt}")
+def retire_pending_check(port: GitHubPort, sha: str, run_id: int, attempt: int) -> None:
+    """Cancel only the pending aggregate for the exact run attempt."""
+    check = _existing_check(port, sha, f"quality-graph:{run_id}:{attempt}")
     if check and check.get("status") == "in_progress":
         identifier = JSON.integer(check.get("id"), "check run id")
         port.request(

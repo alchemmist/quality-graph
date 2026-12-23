@@ -87,8 +87,9 @@ An unclassified 403 is not proof of a missing grant: check the failing target an
 effective token permissions; do not paste response bodies, authorization headers, or artifact URLs.
 
 The reconciler requires the latest run of `quality-graph.yml` for the exact PR head to have
-one unambiguous GitHub PR association, including matching head and base revisions. If the
-base moves, update the PR against it and run the checks on the new head. A missing association
+one unambiguous GitHub PR association, including matching head and base revisions. Later pushes to the
+base are allowed for fork runs if branch activity proves the original base revision.
+An unverifiable association
 (including some fork runs), a different PR sharing that head, or an incomplete run listing
 will not produce a new aggregate. GitHub limits a filtered workflow-run search to 1,000 results;
 if more runs share the exact head SHA, the reconciler cannot prove the listing is complete.

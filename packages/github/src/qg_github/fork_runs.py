@@ -69,18 +69,10 @@ def stable_base(
     ) > str(created):
         return False
     ref = f"refs/heads/{branch}"
-    activity = port.request("GET", f"/activity?ref={quote(ref, safe='')}&direction=desc&per_page=1")
-    if not isinstance(activity, list) or len(activity) != 1 or not isinstance(activity[0], dict):
-        return False
-    latest = activity[0]
-    stamp = latest.get("timestamp")
-    if (
-        latest.get("after") != sha
-        or latest.get("ref") != ref
-        or not isinstance(stamp, str)
-        or not UTC_SECOND.fullmatch(stamp)
-        or stamp >= str(created)
-    ):
+    activity = port.request(
+        "GET", f"/activity?ref={quote(ref, safe='')}&direction=desc&per_page=100"
+    )
+    if not _tip_at_start(activity, ref, str(created), sha):
         return False
     response = port.request(
         "POST", "/graphql", {"query": HISTORY, "variables": {"id": pull.get("node_id")}}
@@ -91,3 +83,37 @@ def stable_base(
     for key in ("data", "node", "timelineItems", "filteredCount"):
         value = value.get(key) if isinstance(value, dict) else None
     return type(value) is int and value == 0
+
+
+def _tip_at_start(activity: JsonValue, ref: str, created: str, sha: str) -> bool:
+    """Walk only contiguous normal pushes and merges back to the last pre-run tip."""
+    if not isinstance(activity, list):
+        return False
+    expected = None
+    newer = None
+    for item in activity:
+        if not isinstance(item, dict) or item.get("ref") != ref:
+            return False
+        stamp = item.get("timestamp")
+        after = item.get("after")
+        if (
+            not isinstance(stamp, str)
+            or not UTC_SECOND.fullmatch(stamp)
+            or stamp == created
+            or (newer is not None and stamp > newer)
+            or (expected is not None and after != expected)
+        ):
+            return False
+        if stamp < created:
+            return after == sha
+        before = item.get("before")
+        if (
+            item.get("activity_type") not in ("push", "pr_merge")
+            or not isinstance(before, str)
+            or not re.fullmatch(r"[0-9a-f]{40}", before)
+            or not isinstance(after, str)
+            or not re.fullmatch(r"[0-9a-f]{40}", after)
+        ):
+            return False
+        expected, newer = before, stamp
+    return False
