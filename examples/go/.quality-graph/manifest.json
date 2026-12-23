@@ -6,7 +6,7 @@
     ]
   },
   "defaultBranch": "trunk",
-  "graphDigest": "30532f9e7a240ab7d5b3a1814b2fbf4dd7a84c3f7918b89cea3de419621e56b2",
+  "graphDigest": "5a938fc83adcb35ae50dc49996d2e586b93daa69a8bf7b52d7d81bb6eb7de326",
   "graphVersion": 0,
   "labels": {
     "enabled": false
@@ -92,6 +92,6 @@
   "provider": "github",
   "resultSchemaVersion": 0,
   "runtime": {
-    "action": "alchemmist/quality-graph@f761872f667fac80fdb189fdb2138b21fcf3aaa6"
+    "action": "alchemmist/quality-graph@6d7bfa5c266b4d44b21d5507e31a9ed166d6c491"
   }
 }
