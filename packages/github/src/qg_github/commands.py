@@ -17,6 +17,7 @@ from qg_github.dashboard import DASHBOARD_MARKER
 from qg_github.declarations import read_pr_results
 from qg_github.github import GITHUB_PAGE_SIZE, GitHubError, GitHubPort
 from qg_github.presentation import pr_presentation_graph
+from qg_github.reconciliation import verified_command_run
 from quality_graph_core.graph import Graph
 from quality_graph_core.json_values import JSON
 from quality_graph_core.policy import ApprovalTarget, EffectiveGraph, effective_graph
@@ -263,7 +264,7 @@ def _status_body(port: GitHubPort, number: int, admitted_pull: dict[str, JsonVal
     summary = f"Quality Graph status for `{head_sha}`: "
     dashboard = find_managed_comment(port, number, DASHBOARD_MARKER)
     link = f" · [Dashboard](#issuecomment-{dashboard.id})" if dashboard else ""
-    run = _latest_run(port, number, head_sha=head_sha)
+    run = _latest_run(port, number, pull, head_sha)
     if run is None:
         return summary + "no current Quality Graph execution found." + link
     run_id = JSON.integer(run.get("id"), "workflow run id")
@@ -300,7 +301,7 @@ def _command_context(
     base = JSON.object(pull.get("base"), "pull request base")
     head_sha = JSON.string(head.get("sha"), "pull request head SHA")
     base_sha = JSON.string(base.get("sha"), "pull request base SHA")
-    run = _latest_run(port, number, head_sha=head_sha)
+    run = _latest_run(port, number, pull, head_sha)
     if run is None:
         return None
     run_id = JSON.integer(run.get("id"), "workflow run id")
@@ -354,8 +355,18 @@ def _run_results(
 
 
 def _latest_run(
-    port: GitHubPort, number: int, *, head_sha: str | None = None
+    port: GitHubPort, number: int, pull: dict[str, JsonValue], head_sha: str
 ) -> dict[str, JsonValue] | None:
+    source = JSON.object(pull.get("head"), "PR head").get("repo")
+    if isinstance(source, dict) and source.get("full_name") != port.repository:
+        base = JSON.object(pull.get("base"), "PR base")
+        return verified_command_run(
+            port,
+            number,
+            JSON.string(base.get("ref"), "base branch"),
+            head_sha,
+            JSON.string(base.get("sha"), "base SHA"),
+        )
     runs: list[dict[str, JsonValue]] = []
     page = 1
     while True:
@@ -369,7 +380,7 @@ def _latest_run(
             run
             for value in values
             for run in (JSON.object(value, "workflow run"),)
-            if (head_sha is None or run.get("head_sha") == head_sha)
+            if run.get("head_sha") == head_sha
             and any(
                 JSON.object(pull, "workflow pull request").get("number") == number
                 for pull in JSON.array(run.get("pull_requests", []), "workflow pull requests")

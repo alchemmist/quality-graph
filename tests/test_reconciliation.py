@@ -6,11 +6,11 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from qg_github.commands import CommandOutcome, dispatch_pr_command
+from qg_github.commands import CommandOutcome, dispatch_pr_command, handle_command
 from qg_github.github import GitHubError, MemoryGitHubPort
 from qg_github.reconciliation import reconcile_fork_event, reconcile_open_pulls
 from qg_github.runtime import main
-from tests.test_commands import direct_event
+from tests.test_commands import configure_context, direct_event
 from tests.test_flow_compiler import SOURCE
 from tests.test_graph import GRAPH
 from tests.test_publication import JOBS_PATH, artifact, configure_publication, result_archive
@@ -552,3 +552,46 @@ def test_fork_rerun_rejects_another_attempt() -> None:
         },
     )
     assert not any(path == "/check-runs" for _, path, _ in port.requests)
+
+
+def fork_command_port() -> MemoryGitHubPort:
+    port = fork_setup()
+    configure_context(port)
+    run = FORK_RUN | {"id": 100}
+    set_response(port, "/pulls/42", FORK_PULL)
+    set_response(port, RUNS, {"total_count": 1, "workflow_runs": [run]})
+    set_response(port, "/actions/runs/100", run)
+    port.enqueue("POST", "/issues/42/comments", {"id": 200})
+    port.enqueue("POST", "/issues/comments/10/reactions", None, None)
+    return port
+
+
+def test_fork_command_admits_verified_run_without_rest_association() -> None:
+    port = fork_command_port()
+    port.enqueue("POST", "/actions/runs/100/rerun-failed-jobs", None)
+    assert handle_command(port, direct_event()).changed
+    assert any(path.endswith("/100/rerun-failed-jobs") for _, path, _ in port.requests)
+
+
+def test_fork_status_uses_verified_attempt() -> None:
+    port = fork_command_port()
+    set_response(port, "/issues/42/comments?per_page=100&page=1", [])
+    handle_command(port, direct_event("/qg status"))
+    assert "Run #100, attempt 1" in port.requests[-2][2]["body"]
+
+
+def test_fork_command_rejects_changed_base_history() -> None:
+    port = fork_command_port()
+    port.responses["POST", "/graphql"] = [
+        {"data": {"node": {"timelineItems": {"filteredCount": 1}}}}
+    ]
+    assert not handle_command(port, direct_event()).changed
+    assert "Command not applied" in port.requests[-2][2]["body"]
+
+
+def test_fork_command_rejects_snapshot_changed_during_admission() -> None:
+    port = fork_command_port()
+    stale = FORK_PULL | {"base": {"ref": "main", "sha": "b" * 40}}
+    set_response(port, "/pulls/42", stale, FORK_PULL)
+    assert not handle_command(port, direct_event()).changed
+    assert "Command not applied" in port.requests[-2][2]["body"]

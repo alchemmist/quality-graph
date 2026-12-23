@@ -120,6 +120,17 @@ def _publish_candidate(port: GitHubPort, branch: str, number: int, candidate: _C
     )
 
 
+def verified_command_run(
+    port: GitHubPort, number: int, branch: str, head_sha: str, base_sha: str
+) -> dict[str, JsonValue] | None:
+    """Use publication admission for fork commands and reject a changed PR snapshot."""
+    candidate = _candidate(port, branch, number)
+    if isinstance(candidate, str) or candidate.pull != PullRequestState(number, head_sha, base_sha):
+        return None
+    event = candidate.event
+    return {"id": event.id, "run_attempt": event.attempt, "status": event.action}
+
+
 def _candidate(
     port: GitHubPort, branch: str, number: int, sample: _Sample | None = None
 ) -> _Candidate | str:
