@@ -258,7 +258,7 @@ def test_rejected_target_only_posts_feedback(target: str, reason: str) -> None:
     assert reply[1] == "/issues/42/comments"
     assert reason in reply[2]["body"]
     assert "quality-graph:approval" not in reply[2]["body"]
-    assert reaction == ("POST", "/issues/comments/10/reactions", {"content": "x"})
+    assert reaction == ("POST", "/issues/comments/10/reactions", {"content": "confused"})
 
 
 def test_handler_serves_help_and_rejects_invalid_requests() -> None:
@@ -270,6 +270,7 @@ def test_handler_serves_help_and_rejects_invalid_requests() -> None:
     invalid = MemoryGitHubPort()
     invalid.enqueue("POST", "/issues/comments/10/reactions", None)
     assert handle_command(invalid, direct_event("/qg invalid")) == CommandOutcome(handled=True)
+    assert invalid.requests[-1][2] == {"content": "confused"}
     ignored = {"comment": {"id": 1, "body": "ordinary"}, "issue": {}}
     assert handle_command(MemoryGitHubPort(), ignored).handled is False
 
@@ -342,6 +343,7 @@ def test_command_context_rejects_missing_run_and_future_artifact_attempt() -> No
     missing.enqueue("POST", "/issues/comments/10/reactions", None)
     assert handle_command(missing, direct_event()) == CommandOutcome(handled=True)
     assert "Command not applied" in missing.requests[-2][2]["body"]
+    assert missing.requests[-1][2] == {"content": "confused"}
 
     malformed = MemoryGitHubPort()
     malformed.enqueue(
@@ -542,7 +544,7 @@ def test_pending_node_approval_records_without_rerunning_active_workflow(
     assert outcome == CommandOutcome(handled=True, authorized=True, changed=not mixed)
     reply = next(data for _, path, data in port.requests if path == "/issues/42/comments")
     assert ("separate commands" if mixed else "approved `node:format`") in reply["body"]
-    assert port.requests[-1][2] == {"content": "x" if mixed else "hooray"}
+    assert port.requests[-1][2] == {"content": "confused" if mixed else "hooray"}
     assert any("rerun" in path for _, path, _ in port.requests) is completed
 
 

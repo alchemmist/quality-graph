@@ -160,7 +160,7 @@ def handle_command(
         )
     command = parse_command(request.body)
     if command is None or request.pull_request is None or request.actor is None:
-        _react(port, request.comment_id, "x")
+        _react(port, request.comment_id, "confused")
         return CommandOutcome(handled=True)
     if command.name in {CommandName.HELP, CommandName.STATUS}:
         reply = (
@@ -177,12 +177,12 @@ def handle_command(
             _reply(
                 port, request.pull_request, "Command not applied: no run for the current PR head."
             )
-        _react(port, request.comment_id, "x" if context is None else "confused")
+        _react(port, request.comment_id, "confused")
         return CommandOutcome(handled=True)
     targets = _command_targets(command, context)
     if isinstance(targets, str):
         _reply(port, request.pull_request, targets)
-        _react(port, request.comment_id, "x")
+        _react(port, request.comment_id, "confused")
         return CommandOutcome(handled=True, authorized=True)
     _react(port, request.comment_id, "eyes")
     record = ApprovalRecord(
