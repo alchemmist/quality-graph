@@ -31,7 +31,7 @@ jobs:
       - name: Collect Ruff result
         id: quality-result
         if: always()
-        uses: alchemmist/quality-graph@db9821e7ae76a4d4436de4b6e544ed2fb34cf2b8
+        uses: alchemmist/quality-graph@8c0ef29e3de49a9511f4ec391621e3e66d19316e
         with:
           operation: collect
           node-id: lint
@@ -39,7 +39,7 @@ jobs:
           adapter: sarif
           report-path: reports/ruff.sarif
           command-outcome: ${{ steps.quality-command.outcome }}
-          graph-digest: ff61ada6086999f484dc4d9b88e89efe78dde3aaf9ac345dad7d5bba3fdc4603
+          graph-digest: c3cbb2a5de73afafac2a7254109d8c861c9df44e8130807bb4469b5654ddaf09
           approval-findings: 'true'
           approval-files: 'false'
           approval-node: 'false'
@@ -76,7 +76,7 @@ jobs:
       - name: Collect Pytest result
         id: quality-result
         if: always()
-        uses: alchemmist/quality-graph@db9821e7ae76a4d4436de4b6e544ed2fb34cf2b8
+        uses: alchemmist/quality-graph@8c0ef29e3de49a9511f4ec391621e3e66d19316e
         with:
           operation: collect
           node-id: test
@@ -84,7 +84,7 @@ jobs:
           adapter: junit
           report-path: reports/pytest.xml
           command-outcome: ${{ steps.quality-command.outcome }}
-          graph-digest: ff61ada6086999f484dc4d9b88e89efe78dde3aaf9ac345dad7d5bba3fdc4603
+          graph-digest: c3cbb2a5de73afafac2a7254109d8c861c9df44e8130807bb4469b5654ddaf09
           approval-findings: 'true'
           approval-files: 'false'
           approval-node: 'false'
@@ -123,7 +123,7 @@ jobs:
       - name: Collect Diff check result
         id: quality-result
         if: always()
-        uses: alchemmist/quality-graph@db9821e7ae76a4d4436de4b6e544ed2fb34cf2b8
+        uses: alchemmist/quality-graph@8c0ef29e3de49a9511f4ec391621e3e66d19316e
         with:
           operation: collect
           node-id: diff
@@ -131,7 +131,7 @@ jobs:
           adapter: exit-code
           report-path: ''
           command-outcome: ${{ steps.quality-command.outcome }}
-          graph-digest: ff61ada6086999f484dc4d9b88e89efe78dde3aaf9ac345dad7d5bba3fdc4603
+          graph-digest: c3cbb2a5de73afafac2a7254109d8c861c9df44e8130807bb4469b5654ddaf09
           approval-findings: 'true'
           approval-files: 'false'
           approval-node: 'false'
