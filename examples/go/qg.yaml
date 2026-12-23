@@ -5,8 +5,8 @@ provider:
   configuration:
     default-branch: trunk
     runtime:
-      action: alchemmist/quality-graph@6d7bfa5c266b4d44b21d5507e31a9ed166d6c491
-      publisher-action: alchemmist/quality-graph@6d7bfa5c266b4d44b21d5507e31a9ed166d6c491
+      action: alchemmist/quality-graph@db9821e7ae76a4d4436de4b6e544ed2fb34cf2b8
+      publisher-action: alchemmist/quality-graph@db9821e7ae76a4d4436de4b6e544ed2fb34cf2b8
 profiles:
   default:
     runner: ubuntu-latest
