@@ -183,7 +183,7 @@ def test_gitlab_rejects_unsupported_configuration_values(field: str, value: Json
     [
         ("runner", "windows-latest"),
         ("permissions", {"contents": "write"}),
-        ("services", {"db": {"image": "postgres"}}),
+        ("services", {"db": {"image": "postgres:17", "variables": {"POSTGRES_PASSWORD": "x"}}}),
     ],
 )
 def test_gitlab_rejects_incompatible_execution_profiles(field: str, value: JsonValue) -> None:

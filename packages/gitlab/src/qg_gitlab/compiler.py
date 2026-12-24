@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import asdict
 from importlib.metadata import version
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import yaml
 
@@ -26,6 +27,15 @@ DEFAULT_IMAGE = "python:3.12-slim"
 INSTALL_RUNTIME = (
     f"python -m pip install --disable-pip-version-check quality-graph-gitlab=={RUNTIME_VERSION}"
 )
+STANDALONE_STAGE = "quality"
+CI_MODES = {"standalone", "include"}
+SERVICE_FIELDS = {"image", "alias", "command"}
+DOCKER_ALIAS = "docker"
+MAX_SERVICE_ALIAS_LENGTH = 63
+STAGE_NAME_RE = re.compile(r"\.?[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
+SERVICE_IMAGE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@+-]{0,254}")
+SERVICE_ALIAS_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")
+SERVICE_COMMAND_RE = re.compile(r"[^$\x00-\x1f\x7f]{1,512}")
 
 CAPABILITIES = ProviderCapabilities(
     events=frozenset({"pull-request", "push", "workflow-dispatch"}),
@@ -54,6 +64,8 @@ def configuration(graph: Graph) -> dict[str, JsonValue]:
         "publisher-tags",
         "image",
         "ci-path",
+        "ci-mode",
+        "stage",
     }
     if unknown:
         message = f"unknown GitLab configuration: {', '.join(sorted(unknown))}"
@@ -86,12 +98,39 @@ def configuration(graph: Graph) -> dict[str, JsonValue]:
             raise ValueError(message)
         values[name] = [string(tag, name) for tag in tags]
     values["image"] = string(values.get("image", DEFAULT_IMAGE), "execution image")
-    path = values.get("ci-path", ".gitlab-ci.yml")
+    _pipeline_configuration(values)
+    return values
+
+
+def _pipeline_configuration(values: dict[str, JsonValue]) -> None:
+    """Select standalone scaffolding or jobs-only include emission."""
+    mode = values.get("ci-mode", "standalone")
+    if not isinstance(mode, str) or mode not in CI_MODES:
+        message = "GitLab ci-mode must be standalone or include"
+        raise ValueError(message)
+    values["ci-mode"] = mode
+    path = values.get("ci-path", ".qg/gitlab-ci.yml" if mode == "include" else ".gitlab-ci.yml")
     if path not in {".gitlab-ci.yml", ".qg/gitlab-ci.yml"}:
         message = "GitLab ci-path must be .gitlab-ci.yml or .qg/gitlab-ci.yml"
         raise ValueError(message)
+    if mode == "include":
+        _include_configuration(values, path)
+    elif "stage" in values:
+        message = "GitLab stage is only configurable with ci-mode include"
+        raise ValueError(message)
     values["ci-path"] = path
-    return values
+
+
+def _include_configuration(values: dict[str, JsonValue], path: JsonValue) -> None:
+    """Validate the jobs-only stage that the including pipeline must declare."""
+    stage = values.get("stage", "test")
+    if not isinstance(stage, str) or STAGE_NAME_RE.fullmatch(stage) is None:
+        message = "GitLab stage must name a stage of the including pipeline, such as test"
+        raise ValueError(message)
+    if path == ".gitlab-ci.yml":
+        message = "GitLab ci-mode include requires ci-path .qg/gitlab-ci.yml"
+        raise ValueError(message)
+    values["stage"] = stage
 
 
 def execution_graphs(graph: Graph) -> tuple[tuple[str, str, Graph], ...]:
@@ -160,10 +199,8 @@ def _validate_node(node: Node, profile: Profile) -> None:
         if step.shell not in {None, "sh", "bash"}:
             message = "GitLab steps support sh or bash"
             raise ValueError(message)
-    if node.deployment_environment or node.permissions is not None or profile.services:
-        message = (
-            "GitLab quality jobs do not accept deployment permissions or service escape hatches"
-        )
+    if node.deployment_environment or node.permissions is not None:
+        message = "GitLab quality jobs do not accept deployment permissions or environments"
         raise ValueError(message)
     if profile.permissions not in (None, {}, {"contents": "read"}):
         message = "GitHub permissions cannot be applied to GitLab quality jobs"
@@ -173,36 +210,174 @@ def _validate_node(node: Node, profile: Profile) -> None:
         raise ValueError(message)
 
 
+def _services(profile: Profile) -> tuple[list[JsonValue], dict[str, str]]:
+    """Map typed profile services onto validated GitLab service entries."""
+    entries: list[JsonValue] = []
+    claimed: dict[str, str] = {}
+    docker = False
+    for key, value in profile.services.items():
+        entry = _service_entry(key, value)
+        alias = str(entry["alias"])
+        hostname = _image_hostname(str(entry["name"]))
+        docker = docker or DOCKER_ALIAS in (alias, hostname)
+        for host in (alias, hostname):
+            if host in claimed and claimed[host] != key:
+                message = f"GitLab service alias {host} is claimed by {claimed[host]} and {key}"
+                raise ValueError(message)
+            claimed[host] = key
+        entries.append(entry)
+    if not docker:
+        return entries, {}
+    return entries, {
+        "DOCKER_HOST": f"tcp://{DOCKER_ALIAS}:2376",
+        "DOCKER_TLS_CERTDIR": "/certs",
+        "DOCKER_CERT_PATH": "/certs/client",
+        "DOCKER_TLS_VERIFY": "1",
+    }
+
+
+def _service_entry(key: str, value: JsonValue) -> dict[str, JsonValue]:
+    """Validate one typed service declaration without accepting raw YAML."""
+    if not isinstance(value, dict) or "image" not in value:
+        message = f"GitLab service {key} must map image, alias and command"
+        raise ValueError(message)
+    unknown = value.keys() - SERVICE_FIELDS
+    if unknown:
+        message = f"GitLab service {key} accepts only image, alias and command"
+        raise ValueError(message)
+    image = value["image"]
+    if not isinstance(image, str) or SERVICE_IMAGE_RE.fullmatch(image) is None:
+        message = f"GitLab service {key} image must be a pinned reference without variables"
+        raise ValueError(message)
+    alias = value.get("alias", key)
+    if (
+        not isinstance(alias, str)
+        or len(alias) > MAX_SERVICE_ALIAS_LENGTH
+        or SERVICE_ALIAS_RE.fullmatch(alias) is None
+    ):
+        message = f"GitLab service {key} alias must be a DNS label"
+        raise ValueError(message)
+    entry: dict[str, JsonValue] = {"name": image, "alias": alias}
+    command = _service_command(key, value)
+    if command is not None:
+        entry["command"] = command
+    return entry
+
+
+def _service_command(key: str, value: dict[str, JsonValue]) -> list[JsonValue] | None:
+    """Validate an optional service command argv."""
+    command = value.get("command")
+    if command is None:
+        return None
+    if (
+        not isinstance(command, list)
+        or not command
+        or any(
+            not isinstance(argument, str)
+            or not argument
+            or SERVICE_COMMAND_RE.fullmatch(argument) is None
+            for argument in command
+        )
+    ):
+        message = f"GitLab service {key} command must be a nonempty string array"
+        raise ValueError(message)
+    return command
+
+
+def _image_hostname(image: str) -> str:
+    """Derive the hostname GitLab registers for one service image."""
+    name = image.partition("@")[0]
+    return name.rsplit("/", 1)[-1].partition(":")[0]
+
+
+class _FlowContext(NamedTuple):
+    """Per-flow rendering context shared by execution and admission jobs."""
+
+    flow_id: str
+    event: str
+    rule: str
+
+
 def _execution_job(
-    node: Node, profile: Profile, flow_id: str, event: str, rule: str
+    node: Node,
+    profile: Profile,
+    context: _FlowContext,
+    settings: dict[str, JsonValue],
 ) -> dict[str, JsonValue]:
     """Render one native execution job with its failure policy."""
-    item: dict[str, JsonValue] = {
-        "stage": "quality",
-        "rules": [{"if": rule}],
-        "needs": [job_name(flow_id, need) for need in node.needs],
-        "script": [f"qg-gitlab execute --flow {flow_id} --node {node.id}"],
-    }
-    if node.after_script:
-        item["after_script"] = list(node.after_script)
-    item["artifacts"] = {
+    flow_id = context.flow_id
+    services, docker_environment = _services(profile)
+    script: list[JsonValue] = [f"qg-gitlab execute --flow {flow_id} --node {node.id}"]
+    artifacts: dict[str, JsonValue] = {
         "when": "always",
         "paths": [f".qg/results/{flow_id}/{node.id}.json", *node.artifact_paths],
         "expire_in": "7 days",
     }
-    item["interruptible"] = True
-    if profile.container:
-        item["image"] = profile.container
+    item: dict[str, JsonValue]
+    if settings["ci-mode"] == "include":
+        item = {
+            "stage": string(settings["stage"], "GitLab stage"),
+            "inherit": {"default": False, "variables": False},
+            "image": profile.container or string(settings["image"], "execution image"),
+            "tags": settings["runner-tags"],
+            "before_script": [INSTALL_RUNTIME],
+            "rules": [{"if": context.rule}],
+            "script": script,
+            "artifacts": artifacts,
+            "interruptible": True,
+        }
+        if services:
+            item["services"] = services
+        if node.needs:
+            item["needs"] = [job_name(flow_id, need) for need in node.needs]
+    else:
+        item = {
+            "stage": STANDALONE_STAGE,
+            "rules": [{"if": context.rule}],
+            "needs": [job_name(flow_id, need) for need in node.needs],
+            "script": script,
+            "artifacts": artifacts,
+            "interruptible": True,
+        }
+        if profile.container:
+            item["image"] = profile.container
+        if services:
+            item["services"] = services
+    if node.after_script:
+        item["after_script"] = list(node.after_script)
     timeout = node.timeout_minutes or profile.timeout_minutes
     if timeout:
         item["timeout"] = f"{timeout} minutes"
-    environment = {**profile.environment, **node.environment}
+    environment = {**docker_environment, **profile.environment, **node.environment}
     if environment:
         item["variables"] = dict(environment)
     if not node.policy.blocking:
         item["allow_failure"] = True
-    elif event == "pull-request":
+    elif context.event == "pull-request":
         item["allow_failure"] = {"exit_codes": [QUALITY_EXIT_CODE]}
+    return item
+
+
+def _admission_job(context: _FlowContext, settings: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Render the compiler-owned admission gate without inherited defaults."""
+    item: dict[str, JsonValue] = {
+        "rules": [{"if": context.rule}],
+        "needs": [],
+        "script": [f"qg-gitlab gate --flow {context.flow_id}"],
+        "timeout": "5 minutes",
+        "interruptible": True,
+    }
+    if settings["ci-mode"] == "include":
+        explicit: dict[str, JsonValue] = {
+            "stage": string(settings["stage"], "GitLab stage"),
+            "inherit": {"default": False, "variables": False},
+            "image": string(settings["image"], "execution image"),
+            "tags": settings["runner-tags"],
+            "before_script": [INSTALL_RUNTIME],
+        }
+        item = {**explicit, **item}
+    else:
+        item = {"stage": STANDALONE_STAGE, **item}
     return item
 
 
@@ -241,22 +416,26 @@ def compile_graph(graph: Graph) -> GeneratedProject:
     ):
         message = "GitLab MR publication requires a declared publisher-user-id"
         raise ValueError(message)
-    rules: list[JsonValue] = [
-        {"if": _execution_rule(graph, flow_id, event, settings)} for flow_id, event, _ in flows
-    ]
-    rules.append({"when": "never"})
-    workflow: dict[str, JsonValue] = {
-        "workflow": {
-            "auto_cancel": {"on_new_commit": "interruptible"},
-            "rules": rules,
-        },
-        "stages": ["quality"],
-        "default": {
-            "image": settings["image"],
-            "tags": settings["runner-tags"],
-            "before_script": [INSTALL_RUNTIME],
-        },
-    }
+    workflow: dict[str, JsonValue] = {}
+    if settings["ci-mode"] == "standalone":
+        rules: list[JsonValue] = [
+            {"if": _execution_rule(graph, flow_id, event, settings)} for flow_id, event, _ in flows
+        ]
+        rules.append({"when": "never"})
+        workflow.update(
+            {
+                "workflow": {
+                    "auto_cancel": {"on_new_commit": "interruptible"},
+                    "rules": rules,
+                },
+                "stages": [STANDALONE_STAGE],
+                "default": {
+                    "image": settings["image"],
+                    "tags": settings["runner-tags"],
+                    "before_script": [INSTALL_RUNTIME],
+                },
+            }
+        )
     manifests: list[JsonValue] = []
     for flow_id, event, projected in flows:
         rule = _execution_rule(graph, flow_id, event, settings)
@@ -264,17 +443,19 @@ def compile_graph(graph: Graph) -> GeneratedProject:
             profile = profiles[node.profile]
             _validate_node(node, profile)
             identifier = job_name(flow_id, node.id)
+            if identifier in workflow:
+                message = f"GitLab job name {identifier} is not unique in the merged configuration"
+                raise ValueError(message)
             mode = event if publishes_mr(graph, flow_id) else "none"
-            workflow[identifier] = _execution_job(node, profile, flow_id, mode, rule)
+            workflow[identifier] = _execution_job(
+                node, profile, _FlowContext(flow_id, mode, rule), settings
+            )
         if event == "pull-request" and publishes_mr(graph, flow_id):
-            workflow[admission_job_name(flow_id)] = {
-                "stage": "quality",
-                "rules": [{"if": rule}],
-                "needs": [],
-                "script": [f"qg-gitlab gate --flow {flow_id}"],
-                "timeout": "5 minutes",
-                "interruptible": True,
-            }
+            admission = admission_job_name(flow_id)
+            if admission in workflow:
+                message = f"GitLab job name {admission} is not unique in the merged configuration"
+                raise ValueError(message)
+            workflow[admission] = _admission_job(_FlowContext(flow_id, event, rule), settings)
         manifests.append(
             {
                 "id": flow_id,
