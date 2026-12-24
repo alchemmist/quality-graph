@@ -43,9 +43,7 @@ from typing import TYPE_CHECKING
 import anyio
 import yaml
 
-if __package__ in ("", None):  # pragma: no cover - exercised by the pilot workflow
-    # The pilot setup is invoked as ``python scripts/gitlab_pilot_runner.py`` from a
-    # checkout, so make the sibling laboratory modules reachable by default.
+if __package__ in ("", None):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -99,9 +97,6 @@ def compose(*arguments: str) -> bytes:
     if binary is None:
         message = "docker-compose is required for the GitLab pilot laboratory"
         raise RuntimeError(message)
-    # Re-verify the rendered file offline before anything addresses Docker, so
-    # a definition edited since the pin cannot smuggle a host socket or a
-    # published port into a running laboratory.
     verify_document(load_document(active_definition()))
     return run(compose_command(binary, lab.docker_context(), active_definition(), *arguments))
 
@@ -137,7 +132,6 @@ def pin(
     resolved = lab.resolve_port(pinned, port)
     document = pilot_document(pinned, digests, resolved)
     PILOT.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # Private from the first byte on disk, without a world-readable window.
     with os.fdopen(
         os.open(DEFINITION, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w"
     ) as output:
@@ -370,8 +364,6 @@ def runner_config(token: str, name: str) -> str:
             'volumes = ["/certs/client"]',
             'image = "python:3.12-slim"',
             f'host = "tcp://{DIND_SERVICE}:{DIND_TLS_PORT}"',
-            # The generated server certificate carries the DinD service hostname,
-            # which the first live pilot run must confirm before wider use.
             f"tls_server_name = {json.dumps(DIND_SERVICE)}",
             'tls_ca_file = "/certs/client/ca.pem"',
             'tls_cert_file = "/certs/client/cert.pem"',

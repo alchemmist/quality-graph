@@ -31,10 +31,7 @@ from typing import TYPE_CHECKING, Self, cast
 import anyio
 import httpx
 
-if __package__ in ("", None):  # pragma: no cover - exercised by the Compose workflow
-    # The laboratory is invoked as ``python scripts/gitlab_lab.py`` from a container, so the
-    # repository root is not importable by default. Make the sibling probe modules reachable
-    # without requiring callers to set PYTHONPATH.
+if __package__ in ("", None):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.gitlab_capability import (
@@ -735,7 +732,6 @@ def seed_runtime(client: LabClient, consumer: int, publisher: int) -> int:
         "PUT",
         f"/projects/{publisher}",
         {
-            # A modern project setting; only ever addressed on a publication-qualified pair.
             "ci_pipeline_variables_minimum_override_role": "no_one_allowed",
         },
     )
@@ -888,17 +884,12 @@ def _read_probes(
     credential is never substituted, because an administrator reading a private project
     looks exactly like a capability that was never proven.
     """
-    # Listing is the first job-token read the gate performs. When it is refused, every
-    # later read on the same resource is refused with it, so the refusal is recorded
-    # against the read it belongs to instead of stopping the other probe.
     merge_request, listed = client.located(
         "merge-request",
         "merge-request",
         f"/projects/{project}/merge_requests?state=all&per_page=100",
         expected=bodies.get("merge_request", ""),
     )
-    # The issue listing only locates the seeded issue; the marker is written into a note
-    # body, which no listing carries, so no expectation is claimed for the listing itself.
     issue, listed_issue = client.located(
         "notes",
         "notes",
@@ -1185,15 +1176,7 @@ def _report(result: dict[str, object]) -> int:
     return 0 if result.get("verdict") == PASS else 1
 
 
-TARGET_ONLY_DEPENDENCIES = (
-    # ``pip download`` evaluates environment markers against the interpreting host
-    # interpreter, never against ``--python-version``. anyio requires
-    # typing_extensions only on Python versions below 3.13, so a host newer than
-    # the 3.12 lab target silently drops it from the wheelhouse and offline jobs
-    # fail to install. The target requirement is therefore requested explicitly
-    # rather than trusted to host marker evaluation.
-    "typing_extensions>=4.16",
-)
+TARGET_ONLY_DEPENDENCIES = ("typing_extensions>=4.16",)
 
 
 def wheelhouse_dependencies() -> list[str]:

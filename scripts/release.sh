@@ -61,7 +61,7 @@ make check BASE=origin/main
 
 git add apps/qg/pyproject.toml packages/core/pyproject.toml \
 	packages/github/pyproject.toml packages/gitlab/pyproject.toml packages/python/pyproject.toml uv.lock
-git add examples/gitlab
+git add examples/gitlab examples/gitlab-pilot
 git commit -m "release $tag"
 git tag -a "$tag" -m "release $tag"
 git push --atomic origin main "$tag"

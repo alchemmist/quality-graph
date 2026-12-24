@@ -105,8 +105,6 @@ def _node_targets(node: Node, result: Result | None) -> tuple[ApprovalTarget, ..
         for control in policy_controls(node.id, result.findings, node.policy.approvals)
     ]
     if result.failure_kind is FailureKind.COMMAND:
-        # A command failure exposes no whole-node approval target so a
-        # `/qg` command cannot record an approval for it at all.
         targets = [target for target in targets if target.kind is not ControlKind.NODE]
     return tuple(targets)
 
@@ -120,9 +118,6 @@ def _effective_result(
     if (
         ApprovalTarget(ControlKind.NODE, node.id) in approvals
         and result.status in {ResultStatus.PASSED, ResultStatus.FAILED}
-        # Command failures are genuine execution failures: a whole-node
-        # approval must never hide them, only quality findings remain
-        # reversible.
         and result.failure_kind in {None, FailureKind.QUALITY}
     ):
         return replace(result, status=ResultStatus.SKIPPED, failure_kind=None, controls=controls)
