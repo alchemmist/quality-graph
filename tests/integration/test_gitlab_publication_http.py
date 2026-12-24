@@ -206,19 +206,19 @@ def test_gitlab_publishes_reports_with_more_than_one_hundred_files(
     assert publish(fake_gitlab) == "success"
 
 
-def test_gitlab_oversized_archive_admits_the_exact_single_file(
+def test_gitlab_oversized_archive_fails_closed_without_a_single_file_request(
     fake_gitlab: FakeGitLabScenario, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(gitlab_api, "MAX_RESPONSE_BYTES", 8_000)
     value = scenario(fake_gitlab, [])
     value["artifacts"] = {"1:90": report_archive(result_for(fake_gitlab), size=65_536)}
     fake_gitlab.reset(value)
-    assert publish(fake_gitlab) == "success"
+    assert publish(fake_gitlab) == "failed"
     paths = [
         str(request["path"])
         for request in fake_gitlab.snapshot()["requests"]
         if isinstance(request, dict)
     ]
     single = "/api/v4/projects/1/jobs/90/artifacts/.qg/results/mr/quality.json"
-    assert single in paths
-    assert paths.index(single) > paths.index("/api/v4/projects/1/jobs/90/artifacts")
+    assert single not in paths
+    assert "/api/v4/projects/1/jobs/90/artifacts" in paths

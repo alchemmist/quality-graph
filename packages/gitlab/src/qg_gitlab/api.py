@@ -8,7 +8,6 @@ import os
 import time
 import urllib.parse
 from http import HTTPStatus
-from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Self, cast
 
 import httpx
@@ -211,21 +210,6 @@ class HttpGitLab:
     def project_path(project: int | str) -> str:
         """Encode a project ID or complete nested namespace as one path segment."""
         return f"/projects/{urllib.parse.quote(str(project), safe='')}"
-
-    @staticmethod
-    def artifact_file_path(project: int, job: int, path: str) -> str:
-        """Address one exact artifact file inside one job's complete archive."""
-        safe = PurePosixPath(path)
-        if (
-            safe.is_absolute()
-            or not safe.parts
-            or any(part in {"", ".", ".."} for part in safe.parts)
-            or "\\" in path
-        ):
-            message = "GitLab artifact file path must be relative without traversal"
-            raise ValueError(message)
-        encoded = "/".join(urllib.parse.quote(part, safe="") for part in safe.parts)
-        return f"/projects/{project}/jobs/{job}/artifacts/{encoded}"
 
     @staticmethod
     def _path(path: str) -> None:

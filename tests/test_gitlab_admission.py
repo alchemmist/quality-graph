@@ -357,9 +357,20 @@ def test_duplicate_result_validation_is_preserved() -> None:
         archive_result(conflicting, PATH)
 
 
-def test_oversized_archive_separates_evidence_from_large_reports(
+def test_large_report_archive_within_the_transport_bound_is_admitted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    value = result()
+    monkeypatch.setattr(gitlab_api, "MAX_RESPONSE_BYTES", 20_000)
+    admitted = evaluate([job()], report_archive(value, size=8_192))
+    assert admitted.status is ResultStatus.PASSED
+    assert admitted.result == value
+
+
+def test_oversized_archive_fails_closed_even_when_the_single_file_endpoint_has_the_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bundle beyond the response bound is never rescued by a single-file request."""
     value = result()
     monkeypatch.setattr(gitlab_api, "MAX_RESPONSE_BYTES", 2_000)
     evidence, paths = routed(
@@ -367,72 +378,8 @@ def test_oversized_archive_separates_evidence_from_large_reports(
         httpx.Response(200, content=report_archive(value, size=8_192)),
         httpx.Response(200, content=value.to_json().encode()),
     )
-    assert evidence.status is ResultStatus.PASSED
-    assert evidence.result == value
-    assert paths[-2:] == [ARCHIVE_ENDPOINT, RESULT_ENDPOINT]
-
-
-def test_missing_single_file_after_oversized_archive_fails_closed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(gitlab_api, "MAX_RESPONSE_BYTES", 2_000)
-    evidence, _paths = routed(
-        [job()],
-        httpx.Response(200, content=report_archive(result(), size=8_192)),
-        httpx.Response(404),
-    )
     assert evidence.status is ResultStatus.FAILED
     assert evidence.result is None
-
-
-def test_oversized_single_file_result_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(gitlab_api, "MAX_RESPONSE_BYTES", 2_000)
-    evidence, _paths = routed(
-        [job()],
-        httpx.Response(200, content=report_archive(result(), size=8_192)),
-        httpx.Response(200, content=b"x" * 4_096),
-    )
-    assert evidence.status is ResultStatus.FAILED
-    assert evidence.result is None
-
-
-def test_single_file_result_keeps_exact_provenance_validation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    provenance = result().provenance
-    assert isinstance(provenance, GitLabProvenance)
-    foreign = replace(result(), provenance=replace(provenance, job_id=51))
-    monkeypatch.setattr(gitlab_api, "MAX_RESPONSE_BYTES", 2_000)
-    evidence, _paths = routed(
-        [job()],
-        httpx.Response(200, content=report_archive(result(), size=8_192)),
-        httpx.Response(200, content=foreign.to_json().encode()),
-    )
-    assert evidence.status is ResultStatus.FAILED
-    assert evidence.result is None
-
-
-def test_archive_validation_failures_never_use_single_files() -> None:
-    value = result()
-    with pytest.warns(UserWarning, match="Duplicate name"):
-        conflicting = bundled(
-            [
-                (PATH, value.to_json().encode()),
-                (PATH, replace(value, title="Other").to_json().encode()),
-            ]
-        )
-    payloads = (
-        bundled([("playwright-report/index.html", b"<html></html>")]),
-        bundled([(PATH, value.to_json().encode()), ("../escape.json", b"{}")]),
-        b"not a ZIP archive",
-        conflicting,
-    )
-    for payload in payloads:
-        evidence, paths = routed(
-            [job()],
-            httpx.Response(200, content=payload),
-            httpx.Response(200, content=value.to_json().encode()),
-        )
-        assert evidence.status is ResultStatus.FAILED
-        assert evidence.result is None
-        assert RESULT_ENDPOINT not in paths
+    assert "size limit" in evidence.reason
+    assert paths[-1] == ARCHIVE_ENDPOINT
+    assert RESULT_ENDPOINT not in paths
