@@ -349,10 +349,8 @@ def runner_config(token: str, name: str) -> str:
     ports collision-free. One concurrent executor is the point: the pilot
     measures real execution on one pinned pair, not throughput.
 
-    ``privileged`` lives under ``[runners.docker]``: a 16.11 Runner reads its
-    Docker executor options from that table alone and silently ignores the same
-    key on the runner, so a misplaced value would leave pilot jobs
-    unprivileged against the DinD daemon without any error.
+    Only the explicitly selected DinD service requires privilege. The build
+    container communicates over TLS and never needs privilege itself.
     """
     if not token:
         message = "a runner registration token is required to render the pilot runner config"
@@ -367,7 +365,10 @@ def runner_config(token: str, name: str) -> str:
             f"token = {json.dumps(token)}",
             'executor = "docker"',
             "[runners.docker]",
-            "privileged = true",
+            "privileged = false",
+            "services_privileged = true",
+            f'allowed_privileged_services = ["{DIND_IMAGE}", "docker.io/library/{DIND_IMAGE}"]',
+            'volumes = ["/certs/client"]',
             'image = "python:3.12-slim"',
             f'host = "tcp://{DIND_SERVICE}:{DIND_TLS_PORT}"',
             # The generated server certificate carries the DinD service hostname,
