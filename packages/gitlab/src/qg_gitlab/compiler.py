@@ -518,8 +518,15 @@ def compile_graph(graph: Graph) -> GeneratedProject:
     return GeneratedProject(digest, files)
 
 
-def starter(default_branch: str) -> str:
-    """Create a provider-native starter without requiring GitHub Actions."""
+def starter(default_branch: str, *, execution_only: bool = False) -> str:
+    """
+    Create a provider-native starter without requiring GitHub Actions.
+
+    The default starter keeps the legacy node-based declaration so MR
+    publication remains available. The explicit execution-only opt-in declares
+    flows with `presentation: none` instead, so generation needs no publisher
+    identity and first-run execution works on older GitLab pins (16.11).
+    """
     value: dict[str, JsonValue] = {
         "version": 0,
         "provider": {
@@ -532,8 +539,23 @@ def starter(default_branch: str) -> str:
         },
         "profiles": {"default": {"container": DEFAULT_IMAGE}},
         "administration": {"roles": ["maintain", "admin"]},
-        "nodes": {"quality": {"title": "Quality", "run": "make check"}},
     }
+    if execution_only:
+        value["operations"] = {"quality": {"title": "Quality", "run": "make check"}}
+        value["flows"] = {
+            "review": {
+                "trigger": "pull-request",
+                "presentation": "none",
+                "nodes": {"quality": {"operation": "quality"}},
+            },
+            "main": {
+                "trigger": {"push": {"branches": [default_branch]}},
+                "presentation": "none",
+                "nodes": {"quality": {"operation": "quality"}},
+            },
+        }
+    else:
+        value["nodes"] = {"quality": {"title": "Quality", "run": "make check"}}
     return yaml.safe_dump(value, sort_keys=False)
 
 

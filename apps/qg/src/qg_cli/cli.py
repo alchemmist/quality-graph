@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from qg_cli import __version__
+from qg_cli.project import InitializationOptions as ProjectInitialization
 from qg_cli.project import Project
 from qg_cli.providers import load_doctor
 from quality_graph_core.result import (
@@ -36,6 +37,11 @@ def parser() -> argparse.ArgumentParser:
     initialize.add_argument("--provider", default="github")
     initialize.add_argument("--default-branch", default="main")
     initialize.add_argument("--preset", choices=("oss", "internal"), default="oss")
+    initialize.add_argument(
+        "--execution-only",
+        action="store_true",
+        help="Omit presentation credentials from the starter declaration",
+    )
     initialize.add_argument("--force", action="store_true")
     generate = commands.add_parser("generate", help="Generate committed provider CI configuration")
     generate.add_argument("--root", default=".")
@@ -160,6 +166,9 @@ def _github_command(command_parser: argparse.ArgumentParser, args: argparse.Name
 def _project_command(args: argparse.Namespace) -> int:
     if args.command == "init":
         if args.provider == "github":
+            if args.execution_only:
+                message = "--execution-only requires a provider-native start declaration"
+                raise ValueError(message)
             Project.initialize(
                 Path(args.root),
                 args.runtime_action,
@@ -171,9 +180,12 @@ def _project_command(args: argparse.Namespace) -> int:
             Project.initialize_provider(
                 Path(args.root),
                 args.provider,
-                default_branch=args.default_branch,
-                preset=args.preset,
-                force=args.force,
+                ProjectInitialization(
+                    default_branch=args.default_branch,
+                    preset=args.preset,
+                    execution_only=args.execution_only,
+                    force=args.force,
+                ),
             )
         return 0
     if args.command == "generate":

@@ -48,6 +48,24 @@ qg generated-files
 qg validate
 ```
 
+### Execution-only starter
+
+The default starter targets an instance with publisher support. On an older pin such
+as GitLab CE 16.11, where the publisher webhook and job-token flows are unavailable,
+first-run generation would otherwise block on the missing publisher identity. The
+explicit opt-in avoids that dead end without changing default behavior:
+
+```sh
+qg init --provider gitlab --execution-only
+```
+
+The execution-only starter declares one merge-request flow and one push flow over a
+shared operation, both with `presentation: none`, and omits `publisher-user-id`
+entirely, so `qg generate` and `qg validate` succeed immediately and native pipeline
+failures stay blocking. Nothing is published and no bot credential is configured; add
+`publisher-user-id` and switch the flow presentation to `gitlab-mr` later to enable MR
+publication. `--execution-only` is rejected for the GitHub starter.
+
 Commit the declaration and generated files. The provider generates `.gitlab-ci.yml`,
 `.qg/gitlab.json` and `.qg/gitlab-publisher.yml`. Existing commands remain in the
 declaration; the generated jobs invoke the installed runtime once per check.

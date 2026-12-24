@@ -9,6 +9,9 @@ import yaml
 from qg_cli.cli import main
 from qg_cli.project import Project
 from qg_gitlab import provider
+from qg_gitlab.compiler import compile_graph
+from qg_gitlab.compiler import starter as compiler_starter
+from quality_graph_core.graph import Graph
 from quality_graph_core.result import GitLabProvenance, Result
 from quality_graph_core.schema import gitlab_result_schema_value, result_schema_json
 
@@ -111,3 +114,36 @@ def test_provider_initialization_reports_unsupported_capabilities(tmp_path: Path
         Project.initialize_provider(tmp_path, "github")
     with pytest.raises(ValueError, match="unsupported GitLab preset"):
         provider.starter_configuration("main", "unknown")
+
+
+def test_execution_only_first_run_needs_no_publisher_identity(tmp_path: Path) -> None:
+    assert main(["init", "--provider", "gitlab", "--execution-only", "--root", str(tmp_path)]) == 0
+    declaration = yaml.safe_load((tmp_path / "qg.yaml").read_text())
+    assert "publisher-user-id" not in declaration["provider"]["configuration"]
+    assert declaration["flows"]["review"]["presentation"] == "none"
+    assert declaration["flows"]["main"]["presentation"] == "none"
+    assert "nodes" not in declaration
+    assert main(["generate", "--root", str(tmp_path)]) == 0
+    assert main(["validate", "--root", str(tmp_path)]) == 0
+    assert (tmp_path / ".gitlab-ci.yml").is_file()
+
+
+def test_default_gitlab_init_keeps_publication_and_legacy_shape(tmp_path: Path) -> None:
+    assert main(["init", "--provider", "gitlab", "--root", str(tmp_path)]) == 0
+    declaration = yaml.safe_load((tmp_path / "qg.yaml").read_text())
+    assert "flows" not in declaration
+    assert "nodes" in declaration
+
+
+def test_execution_only_is_rejected_for_the_github_starter(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit):
+        main(["init", "--execution-only", "--root", str(tmp_path)])
+    assert not (tmp_path / "qg.yaml").exists()
+
+
+def test_provider_starter_honours_the_explicit_execution_only_opt_in() -> None:
+    assert provider.starter_configuration("main", "oss") == compiler_starter("main")
+    graph_source = provider.starter_configuration("main", "oss", execution_only=True)
+    source = yaml.safe_load(graph_source)
+    assert source["flows"]["review"]["presentation"] == "none"
+    compile_graph(Graph.from_yaml(graph_source, lambda _path: None))
