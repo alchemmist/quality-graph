@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 CE_REPOSITORY = "gitlab/gitlab-ce"
 RUNNER_REPOSITORY = "gitlab/gitlab-runner"
 DIGEST_PATTERN = re.compile("sha256:[0-9a-f]{64}")
+PLATFORM_PATTERN = re.compile("linux/[a-z0-9]+")
 SERIES_PATTERN = re.compile("[0-9]+\\.[0-9]+")
 VERSION_PATTERN = re.compile("[0-9]+\\.[0-9]+\\.[0-9]+")
 
@@ -46,6 +47,11 @@ class GitLabRelease:
     note: str
     lab_ce_digest: str = ""
     lab_runner_digest: str = ""
+    # The CE image for this pair publishes some but not all host architectures, so the
+    # Compose document must request the platform explicitly (e.g. an amd64-only pilot
+    # image running on an arm64 host through Rosetta). Empty means the image is
+    # multi-arch and the Compose platform field must stay unset.
+    ce_platform: str = ""
     # An execution-only pilot seeds client execution and nothing else. The pair predates
     # job-token reads the acknowledgement gate needs, so publication on that instance can
     # only ever report BLOCKED and must not receive credentials, hooks or publication
@@ -119,6 +125,7 @@ RELEASES: tuple[GitLabRelease, ...] = (
         ),
         execution_only_seed=True,
         legacy_runner_registration=True,
+        ce_platform="linux/amd64",
     ),
     GitLabRelease(
         series=PROBE_NEGATIVE_SERIES,
@@ -311,6 +318,12 @@ def _validate_release(pinned: GitLabRelease) -> None:
         if digest and not DIGEST_PATTERN.fullmatch(digest):
             message = f"{pinned.ce_version} records an unusable laboratory digest"
             raise ValueError(message)
+    if pinned.ce_platform and not PLATFORM_PATTERN.fullmatch(pinned.ce_platform):
+        message = (
+            f"{pinned.ce_version} records CE platform {pinned.ce_platform!r}; it must be "
+            f"a linux/<architecture> platform"
+        )
+        raise ValueError(message)
     if pinned.execution_only_seed and pinned.published_job_token_reads:
         message = f"{pinned.ce_version} cannot seed publication and stay execution-only"
         raise ValueError(message)
