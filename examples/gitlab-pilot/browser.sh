@@ -5,7 +5,7 @@
 # network download at execution time. It starts Compose, verifies the pinned
 # browser toolchain is actually present, then runs the check.
 set -eu
-for attempt in $(seq 1 30); do
+for _ in $(seq 1 30); do
 	if docker info >/dev/null 2>&1; then break; fi
 	sleep 2
 done
