@@ -407,7 +407,7 @@
       "trigger": "push"
     }
   },
-  "graphDigest": "d5c2e7b8e29879d5fa51a3ad35d44b8c67ccec2784d566c0dc9ddb35b4d9bb82",
+  "graphDigest": "6de34eeb2bd5f1e65ba08b7c8bc786e93a367ef1eea7e052260483b560934f0c",
   "graphVersion": 0,
   "labels": {
     "enabled": false
@@ -1280,6 +1280,6 @@
   "provider": "github",
   "resultSchemaVersion": 0,
   "runtime": {
-    "action": "alchemmist/quality-graph@7f365677342b2b81ac66931a159fb13859f7c1d0"
+    "action": "alchemmist/quality-graph@16acf2f73af9e1c89d61e20758efe26c7fd74c1e"
   }
 }

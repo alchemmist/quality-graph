@@ -148,8 +148,11 @@ lint: tools
 		$(MARKDOWN_SOURCES) packages apps tests examples
 	@files=$$(git ls-files '*.sh'); [ -z "$$files" ] || uv run --locked --all-packages --group lint shellcheck $$files
 	@files=$$(git ls-files '*.sh'); [ -z "$$files" ] || "$(TOOLS_BIN)/shfmt" -d $$files
-	@files=$$(git ls-files '.github/workflows/*.yaml' '.github/workflows/*.yml'); \
+	@files=$$(git ls-files '.github/workflows/*.yaml' '.github/workflows/*.yml' ':!.github/workflows/quality-graph-publish.yml'); \
 	[ -z "$$files" ] || "$(TOOLS_BIN)/actionlint" -shellcheck= $$files
+	@"$(TOOLS_BIN)/actionlint" -shellcheck= \
+		-ignore '^unexpected key "queue" for "concurrency" section\.' \
+		.github/workflows/quality-graph-publish.yml
 
 type:
 	uv run --locked --all-packages --group type mypy

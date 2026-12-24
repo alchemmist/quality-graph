@@ -181,6 +181,12 @@ def test_publication_workflow_is_privileged_without_untrusted_checkout() -> None
     assert publish["permissions"]["actions"] == "read"
     assert publish["permissions"]["pull-requests"] == "write"
     assert publish["permissions"]["checks"] == "write"
+    assert command["concurrency"] == {
+        "group": "quality-graph-command-${{ github.event.issue.number }}",
+        "queue": "max",
+        "cancel-in-progress": False,
+    }
+    assert "contains(github.event.comment.body, '/qg')" in command["if"]
     assert command["permissions"]["pull-requests"] == "write"
     assert "workflow_run.event == 'pull_request'" in publish["if"]
     assert "action == 'requested' && github.event.workflow_run.run_attempt == 1" in publish["if"]
@@ -496,6 +502,7 @@ def test_scheduled_publication_only_replaces_base_publisher(source: str) -> None
     generated = yaml.safe_load(content)
     assert set(generated["on"]) == {"schedule", "issue_comment", "workflow_dispatch"}
     assert generated["on"]["workflow_dispatch"] == {}
+    assert generated["jobs"]["command"]["concurrency"]["queue"] == "max"
     assert "github.event.repository.default_branch" in generated["jobs"]["publish"]["if"]
     assert generated["permissions"] == {}
     assert generated["jobs"]["recover"]["permissions"] == {"actions": "write"}
