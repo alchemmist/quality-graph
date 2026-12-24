@@ -15,6 +15,8 @@ services:
         puma['worker_processes'] = 2
         sidekiq['concurrency'] = 5
         gitlab_rails['initial_root_password'] = File.read('/run/secrets/root_password').strip
+      QG_LAB_GITLAB_VERSION: "19.3.1"
+      QG_LAB_RUNNER_VERSION: "19.3.0"
     ports:
       - '127.0.0.1:8929:8929'
       - '127.0.0.1:2229:22'

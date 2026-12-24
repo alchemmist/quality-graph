@@ -1,0 +1,375 @@
+"""
+Offline orchestration of the private-project job-token probe.
+
+Every test drives the real probe code against a loopback HTTP stand-in, so credential
+isolation and the versioned verdict are observed rather than asserted against a hand-built
+double. No container is started, no registry is contacted and no digest is invented.
+"""
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from typing import ClassVar
+
+import pytest
+import scripts.gitlab_lab as lab
+from scripts.gitlab_capability import BLOCKED, PASS, UNKNOWN_VERDICT
+from scripts.gitlab_markers import probe_bodies, seeded_marker
+from scripts.gitlab_versions import profiles, releases
+
+JOB_TOKEN = "gljt-job-token-value"  # noqa: S105
+ADMIN_TOKEN = "admin-bootstrap-token"  # noqa: S105
+RECORDS = {
+    "consumer": 7,
+    "publisher": 8,
+    "probe_project": 9,
+    "probe_positive": 10,
+    "publisher_user": 3,
+    "probe_pipeline": 11,
+    "probe_job": 12,
+    "probe_digest": "abc123",
+}
+Laboratory = tuple[Path, HTTPServer]
+BODIES = probe_bodies(consumer=7, pipeline=11, job=12, digest="abc123", flow="quality")
+
+
+class Handler(BaseHTTPRequestHandler):
+    """Answer the reads a probe performs and record the headers each one carried."""
+
+    protocol_version = "HTTP/1.1"
+    behaviour: ClassVar[str] = "allows"
+    requests: ClassVar[list[dict[str, str]]] = []
+
+    def log_message(self, *args: object) -> None:
+        """Keep the test output clean."""
+
+    def do_GET(self) -> None:
+        headers = {key.lower(): str(value) for key, value in self.headers.items()}
+        type(self).requests.append({"path": self.path, **headers})
+        if "variables" in self.path:
+            self._send(403, {"message": "403 Forbidden"})
+            return
+        if type(self).behaviour == "denies":
+            self._send(403, {"message": "403 Forbidden"})
+            return
+        if type(self).behaviour == "errors":
+            self._send(500, {"message": "boom"})
+            return
+        self._send(200, self._payload())
+
+    def _payload(self) -> object:
+        path = self.path
+        if "merge_requests?" in path or "issues?" in path:
+            return [{"id": 42}]
+        if "issues/42/notes" in path:
+            return [{"body": seeded_marker("42")}]
+        if "notes" in path:
+            return [{"body": BODIES["notes"]}]
+        return {"id": 42, "head_pipeline": {"sha": "deadbeef"}, "probe": BODIES["merge_request"]}
+
+    def _send(self, status: int, body: object) -> None:
+        raw = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+@pytest.fixture
+def laboratory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Laboratory]:
+    """Serve one laboratory API on a loopback port over a private state directory."""
+    Handler.behaviour = "allows"
+    Handler.requests = []
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(lab, "STATE", tmp_path)
+    monkeypatch.setattr(lab, "active_port", lambda: server.server_address[1])
+    yield tmp_path, server
+    server.shutdown()
+
+
+def seeded(tmp_path: Path, series: str) -> None:
+    """Write the pin and seed records a probe reads, including the admin bootstrap token."""
+    lab.write_state(
+        tmp_path / "pin.json",
+        {"series": series, "ce_version": series + ".0", "runner_version": series + ".0"},
+    )
+    lab.write_state(tmp_path / "projects.json", RECORDS)
+    (tmp_path / "admin-token").write_text(ADMIN_TOKEN)
+    (tmp_path / "probe-token").write_text(JOB_TOKEN)
+
+
+def read_paths(project: int) -> list[str]:
+    """Return the probe requests that targeted one private project's acknowledgement reads."""
+    return [
+        entry["path"]
+        for entry in Handler.requests
+        if f"/projects/{project}/" in entry["path"] and "variables" not in entry["path"]
+    ]
+
+
+def notes_path(path: str) -> bool:
+    """Report whether one request walked a paginated note read."""
+    return "/notes" in path
+
+
+def query_value(path: str, key: str) -> str:
+    """Read one query parameter without tripping over the similarly named ``per_page``."""
+    for pair in path.split("?", 1)[1].split("&"):
+        name, _, value = pair.partition("=")
+        if name == key:
+            return value
+    message = f"{path} carries no {key!r} query parameter"
+    raise AssertionError(message)
+
+
+def verdicts(result: dict[str, object]) -> dict[str, str]:
+    capabilities = result["capabilities"]
+    assert isinstance(capabilities, list)
+    return {str(item["name"]): str(item["verdict"]) for item in capabilities}
+
+
+def test_a_documented_allowance_observed_on_a_private_project_passes(
+    laboratory: Laboratory,
+) -> None:
+    tmp_path, _ = laboratory
+    seeded(tmp_path, "19.4")
+
+    result = lab.probe()
+
+    assert verdicts(result)["merge_request_read"] == PASS
+    assert verdicts(result)["notes_read"] == PASS
+    assert result["verdict"] == PASS
+
+
+def test_a_documented_allowance_that_was_refused_blocks_publication(laboratory: Laboratory) -> None:
+    tmp_path, _ = laboratory
+    Handler.behaviour = "denies"
+    seeded(tmp_path, "19.4")
+
+    result = lab.probe()
+
+    assert verdicts(result)["merge_request_read"] == BLOCKED
+    assert verdicts(result)["notes_read"] == BLOCKED
+    assert result["verdict"] == BLOCKED
+
+
+def test_a_refusal_matching_the_documented_denial_is_the_expected_negative_result(
+    laboratory: Laboratory,
+) -> None:
+    tmp_path, _ = laboratory
+    Handler.behaviour = "denies"
+    seeded(tmp_path, "18.3")
+
+    result = lab.probe()
+
+    assert result["release"] == "18.3.0+runner-18.3.0"
+    assert result["verdict"] == PASS
+
+
+def test_a_private_read_succeeding_against_an_undocumented_release_is_not_a_pass(
+    laboratory: Laboratory,
+) -> None:
+    tmp_path, _ = laboratory
+    seeded(tmp_path, "18.3")
+
+    result = lab.probe()
+
+    assert verdicts(result)["merge_request_read"] == UNKNOWN_VERDICT
+    assert result["verdict"] == UNKNOWN_VERDICT
+
+
+def test_an_unreachable_read_reports_unknown_rather_than_a_denial(laboratory: Laboratory) -> None:
+    tmp_path, _ = laboratory
+    Handler.behaviour = "errors"
+    seeded(tmp_path, "19.4")
+
+    result = lab.probe()
+
+    assert verdicts(result)["merge_request_read"] == UNKNOWN_VERDICT
+    assert result["verdict"] == UNKNOWN_VERDICT
+
+
+def test_no_probe_ever_carried_the_administrator_bootstrap_credential(
+    laboratory: Laboratory,
+) -> None:
+    tmp_path, _ = laboratory
+    seeded(tmp_path, "19.4")
+
+    lab.probe()
+
+    assert Handler.requests
+    assert not any(ADMIN_TOKEN in json.dumps(entry) for entry in Handler.requests)
+
+
+def test_every_probe_carried_the_job_token_and_no_substitute_authorization(
+    laboratory: Laboratory,
+) -> None:
+    tmp_path, _ = laboratory
+    seeded(tmp_path, "19.4")
+
+    lab.probe()
+
+    assert all(entry.get("job-token") == JOB_TOKEN for entry in Handler.requests)
+    assert not any("authorization" in entry for entry in Handler.requests)
+    assert not any("private-token" in entry for entry in Handler.requests)
+
+
+def test_the_negative_target_serves_a_release_that_denies_the_reads(laboratory: Laboratory) -> None:
+    tmp_path, _ = laboratory
+    Handler.behaviour = "denies"
+    seeded(tmp_path, "18.3")
+
+    lab.probe()
+
+    assert read_paths(9)
+    assert not read_paths(10)
+
+
+def test_the_positive_target_serves_a_release_that_allows_the_reads(laboratory: Laboratory) -> None:
+    tmp_path, _ = laboratory
+    seeded(tmp_path, "19.4")
+
+    lab.probe()
+
+    assert read_paths(10)
+    assert not read_paths(9)
+
+
+def test_an_explicit_target_overrides_the_release_expectation(laboratory: Laboratory) -> None:
+    tmp_path, _ = laboratory
+    seeded(tmp_path, "19.4")
+
+    lab.probe(project="negative")
+
+    assert read_paths(9)
+    assert not read_paths(10)
+
+
+def test_every_notes_page_is_probed_because_the_gate_walks_them_all(laboratory: Laboratory) -> None:
+    tmp_path, _ = laboratory
+    seeded(tmp_path, "19.4")
+
+    lab.probe()
+
+    pages = {query_value(path, "page") for path in read_paths(10) if notes_path(path)}
+
+    assert {"1", "2", "3"} <= pages
+
+
+def test_the_sentinel_probe_requires_a_refusal_before_variables_count_as_protected(
+    laboratory: Laboratory,
+) -> None:
+    tmp_path, _ = laboratory
+    seeded(tmp_path, "19.4")
+
+    result = lab.probe()
+
+    assert verdicts(result)["sentinel_denied"] == PASS
+    assert any("ci/variables/QG_LAB_SENTINEL" in entry["path"] for entry in Handler.requests)
+
+
+def test_a_recorded_publisher_identity_is_required_before_publication_passes(
+    laboratory: Laboratory,
+) -> None:
+    tmp_path, _ = laboratory
+    seeded(tmp_path, "19.4")
+    lab.write_state(tmp_path / "projects.json", {**RECORDS, "publisher_user": None})
+
+    result = lab.probe()
+
+    assert verdicts(result)["publisher_identity"] == UNKNOWN_VERDICT
+    assert result["verdict"] == UNKNOWN_VERDICT
+
+
+def test_a_report_is_persisted_per_pinned_version_and_carries_no_credential(
+    laboratory: Laboratory,
+) -> None:
+    tmp_path, _ = laboratory
+    seeded(tmp_path, "19.4")
+
+    lab.probe()
+
+    text = (tmp_path / "probe-19.4.0.json").read_text()
+    assert JOB_TOKEN not in text
+    assert ADMIN_TOKEN not in text
+    assert "deadbeef" not in text
+
+
+def test_a_probe_without_a_job_token_reports_every_read_as_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lab, "STATE", tmp_path)
+    lab.write_state(tmp_path / "pin.json", {"series": "19.4", "ce_version": "19.4.0"})
+    lab.write_state(tmp_path / "projects.json", RECORDS)
+    (tmp_path / "admin-token").write_text(ADMIN_TOKEN)
+
+    result = lab.probe()
+
+    assert verdicts(result)["merge_request_read"] == UNKNOWN_VERDICT
+    assert result["verdict"] == UNKNOWN_VERDICT
+
+
+def test_a_probe_refuses_to_address_an_unseeded_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lab, "STATE", tmp_path)
+    lab.write_state(tmp_path / "pin.json", {"series": "19.4", "ce_version": "19.4.0"})
+    lab.write_state(tmp_path / "projects.json", {**RECORDS, "probe_positive": None})
+    (tmp_path / "probe-token").write_text(JOB_TOKEN)
+
+    with pytest.raises(ValueError, match="seed the laboratory before probing"):
+        lab.probe()
+
+
+def test_a_probe_rejects_a_target_that_is_not_a_probe_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lab, "STATE", tmp_path)
+    lab.write_state(tmp_path / "pin.json", {"series": "19.4", "ce_version": "19.4.0"})
+    lab.write_state(tmp_path / "projects.json", RECORDS)
+    (tmp_path / "probe-token").write_text(JOB_TOKEN)
+
+    with pytest.raises(ValueError, match="must be 'negative' or 'positive'"):
+        lab.probe(project="consumer")
+
+
+def test_the_laboratory_runs_as_a_script_because_the_makefile_invokes_it_that_way() -> None:
+    """The Makefile calls ``python scripts/gitlab_lab.py`` without setting PYTHONPATH."""
+    script = Path(lab.__file__)
+    stdout = subprocess.run(  # noqa: S603
+        [sys.executable, str(script), "matrix"],
+        capture_output=True,
+        check=True,
+        cwd=script.resolve().parents[1],
+        env={**os.environ, "PYTHONPATH": ""},
+        text=True,
+    ).stdout
+
+    assert "token-probes" in stdout
+    assert "nothing here invents one" in stdout
+
+
+def test_matrix_names_every_profile_and_says_when_an_operator_digest_is_needed() -> None:
+    """No release is presented as reproducible before a real digest was recorded."""
+    names = {selected.name for selected in profiles()}
+
+    captured = io.StringIO()
+    with contextlib.redirect_stdout(captured):
+        lab.matrix()
+    printed = captured.getvalue()
+
+    assert all(name in printed for name in names)
+    unrecorded = [
+        pinned for pinned in releases() if not (pinned.lab_ce_digest and pinned.lab_runner_digest)
+    ]
+    assert printed.count("operator digest required") == len(unrecorded)
+    assert "digests recorded" in printed

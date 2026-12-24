@@ -18,6 +18,29 @@ make gitlab-logs
 make gitlab-down
 ```
 
+The laboratory is parameterized by release pair. `pin` renders one pair into the
+ignored state directory, so qualified versions can be probed one after another without
+rewriting the checked-in definition:
+
+```sh
+uv run --locked --all-packages python scripts/gitlab_lab.py matrix
+uv run --locked --all-packages python scripts/gitlab_lab.py pin --version 18.4
+uv run --locked --all-packages python scripts/gitlab_lab.py pin
+make gitlab-up
+make gitlab-seed
+uv run --locked --all-packages python scripts/gitlab_lab.py probe
+make t-gitlab-e2e
+make gitlab-status
+make gitlab-logs
+make gitlab-down
+```
+
+`pin` records which pair is active, and `seed`, `probe`, `status` and `down` address that
+same rendered definition, so state from one minor can never be mistaken for another. The
+pair that the checked-in template carries keeps the documented port; any other pair gets a
+port derived from its minor series, so a second laboratory version cannot silently collide
+with a running one. Pass `--port` to choose one explicitly.
+
 The slow suite is explicitly selected from `e2e/gitlab_scenarios.py`; ordinary
 unit/HTTP tests do not silently depend on a running GitLab server. A missing or
 broken lab fails the explicit slow suite rather than skipping it.
@@ -45,6 +68,62 @@ The Compose definition pins official multi-architecture GitLab CE 19.3.1 and Run
 available at `http://127.0.0.1:8929`; containers use `http://gitlab:8929` through the
 private lab network. Its jobs explicitly set `QG_GITLAB_INSECURE_HTTP_HOST=gitlab`;
 other non-loopback HTTP API hosts remain rejected.
+
+## Version matrix and image digests
+
+`scripts/gitlab_versions.py` records the release pairs the publisher is qualified
+against, the profiles that consume each pair, and the private-project `CI_JOB_TOKEN`
+reads each pair documents:
+
+| CE | Runner | Job-token reads | Qualification |
+| --- | --- | --- | --- |
+| 16.11.10 | 16.11.4 | none documented | execution, probe-negative |
+| 18.3.0 | 18.3.0 | none documented | execution, probe-negative |
+| 18.4.0 | 18.4.0 | merge request, notes | execution, probe-positive |
+| 19.3.1 | 19.3.0 | merge request, notes | execution, probe-positive |
+| 19.4.0 | 19.4.0 | merge request, notes | execution, probe-positive, end-to-end |
+
+Only the pair already carried by the checked-in definition has recorded digests. Every
+other pair needs a digest from the operator, because pinning to a tag inherited from
+another release, or to a value nobody observed, would reproduce nothing:
+
+```sh
+uv run --locked --all-packages python scripts/gitlab_lab.py pin --version 18.4 \
+  --digest gitlab/gitlab-ce=<sha256:observed> \
+  --digest gitlab/gitlab-runner=<sha256:observed>
+```
+
+An unrecorded pair fails closed and names the repository it still needs. Rendering also
+rejects a definition that carries a mutable tag or a build, so a rendered definition
+cannot quietly become unreproducible.
+
+## Private-project job-token probe
+
+The acknowledgement gate reads the merge request that must carry the current
+`head_pipeline`, and the notes that must carry the publisher markers. On a private
+project both are performed with `CI_JOB_TOKEN`, so both are probed against a private
+project: anonymous reads of a public project prove nothing about the permissions of a
+private one.
+
+`seed` creates two private probe namespaces, one for a release that documents a denial
+and one for a release that documents an allowance, and `probe` addresses whichever
+matches the pinned release unless `--target` says otherwise. Each probe classifies to:
+
+- `PASS` — the read behaved as that release documents.
+- `BLOCKED` — a read the publisher depends on was refused, so publication stays off.
+- `UNKNOWN` — the read could not be observed, or behaved contrary to the documentation.
+
+A private read that succeeds on a release documented as denying it is `UNKNOWN`, not
+`PASS`: an undocumented allowance is a finding to investigate, not a qualification. A
+separate sentinel probe requires that a pipeline variable the publisher depends on stays
+unreadable, and the recorded publisher identity must match the configured publisher user
+before publication is reported as allowed.
+
+Probes use a dedicated client that sends `CI_JOB_TOKEN` and nothing else, so the
+administrator bootstrap token cannot quietly grant a permission the job token lacks, and
+a pass reflects the credential production jobs actually hold. Reports are written per
+version as `tests/gitlab/.state/probe-<version>.json` and record status codes and payload
+presence only, never a token or a response body.
 
 ## Bootstrap and package installation
 

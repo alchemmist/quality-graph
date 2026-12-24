@@ -1,4 +1,16 @@
-"""Manage the isolated real GitLab end-to-end laboratory."""
+"""
+Manage the isolated real GitLab laboratory for one pinned CE and Runner pair.
+
+The laboratory is parameterized by any release pair recorded in
+``scripts.gitlab_versions``. Every container operation addresses a rendered Compose file
+inside the ignored state directory rather than the checked-in definition, so two versions
+can be qualified one after another without rewriting tracked files. The ``probe``
+operation classifies private-project ``CI_JOB_TOKEN`` reads and writes a versioned
+PASS/BLOCKED/UNKNOWN report that can be recorded per release.
+
+Importing this module and parsing arguments perform no I/O: no container starts, no
+registry is contacted and no credential is read until an operation is dispatched.
+"""
 
 from __future__ import annotations
 
@@ -14,13 +26,47 @@ import tomllib
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Self, cast
 
 import anyio
 import httpx
 
+if __package__ in ("", None):  # pragma: no cover - exercised by the Compose workflow
+    # The laboratory is invoked as ``python scripts/gitlab_lab.py`` from a container, so the
+    # repository root is not importable by default. Make the sibling probe modules reachable
+    # without requiring callers to set PYTHONPATH.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.gitlab_capability import (
+    PASS,
+    REMEDIFICATION,
+    SUCCESS_STATUSES,
+    UNKNOWN_VERDICT,
+    Capability,
+    ProbeResult,
+    expectations_for,
+    publisher_capabilities,
+    read_capabilities,
+    report,
+    sentinel_capability,
+)
+from scripts.gitlab_compose import LAB_COMPOSE, compose_command, render
+from scripts.gitlab_markers import probe_bodies, seeded_marker
+from scripts.gitlab_versions import (
+    CE_REPOSITORY,
+    CURRENT_LAB_SERIES,
+    RUNNER_REPOSITORY,
+    ce_image,
+    profile_releases,
+    profiles,
+    release,
+    runner_image,
+)
+
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
+
+    from scripts.gitlab_versions import GitLabRelease
 
     from quality_graph_core.result import JsonValue
 
@@ -29,6 +75,9 @@ LAB = ROOT / "tests/gitlab"
 STATE = LAB / ".state"
 SERVER = "http://127.0.0.1:8929"
 INTERNAL_SERVER = "http://gitlab:8929"
+DEFAULT_PORT = 8929
+SENTINEL_VARIABLE = "QG_LAB_SENTINEL"
+SENTINEL_VALUE = "overridable"
 BOOTSTRAP = (
     "u = User.find_by_username!('root'); "
     "t = u.personal_access_tokens.find_or_initialize_by(name: 'qg-lab-bootstrap'); "
@@ -45,21 +94,130 @@ def run(arguments: Sequence[str], *, data: bytes | None = None) -> bytes:
 
 
 def compose(*arguments: str) -> bytes:
-    """Address only the configured local laboratory Docker context."""
+    """
+    Address one rendered laboratory file in the configured Docker context.
+
+    The addressed file comes from :func:`active_definition`, which :func:`pin` rendered
+    for exactly one CE and Runner pair. The checked-in definition is a template and is
+    only used directly when nothing has been pinned yet.
+    """
     binary = shutil.which("docker-compose")
     if binary is None:
         message = "docker-compose is required for the real GitLab laboratory"
         raise RuntimeError(message)
-    return run(
-        (
-            binary,
-            "--context",
-            os.environ.get("QG_GITLAB_DOCKER_CONTEXT", "colima-qg-gitlab"),
-            "-f",
-            str(LAB / "docker-compose.yml"),
-            *arguments,
-        ),
+    return run(compose_command(binary, docker_context(), active_definition(), *arguments))
+
+
+def docker_context() -> str:
+    """Name the only Docker context a laboratory run is allowed to touch."""
+    return os.environ.get("QG_GITLAB_DOCKER_CONTEXT", "colima-qg-gitlab")
+
+
+def pin(
+    requested: str,
+    digests: dict[str, str],
+    *,
+    port: int | None = None,
+) -> GitLabRelease:
+    """
+    Render one release pair and remember it as the active laboratory pin.
+
+    The active pin is persisted so that ``seed``, ``probe``, ``status`` and ``down``
+    address the same rendered definition that ``up`` started, without the operator
+    repeating the version, and so that seeded state can never be mistaken for the state
+    of a different GitLab minor.
+    """
+    pinned = release(requested)
+    resolved = resolve_port(pinned, port)
+    destination = definition_path(pinned)
+    render(LAB_COMPOSE, destination, pinned, digests, port=resolved)
+    write_state(
+        STATE / "pin.json",
+        {
+            "series": pinned.series,
+            "ce_version": pinned.ce_version,
+            "runner_version": pinned.runner_version,
+            "definition": _display_path(destination),
+            "port": resolved,
+            "images": [ce_image(pinned, digests), runner_image(pinned, digests)],
+        },
     )
+    return pinned
+
+
+def resolve_port(pinned: GitLabRelease, requested: int | None) -> int:
+    """
+    Choose the host loopback port for one rendered definition.
+
+    The pair that the checked-in template already carries keeps the documented default
+    port, so existing documentation, seeded state and the slow scenarios stay valid. Any
+    other pair receives a deterministic port derived from its minor series, so a second
+    laboratory version cannot silently collide with a running one.
+    """
+    if requested is not None:
+        return requested
+    if pinned.lab_ce_digest and pinned.lab_runner_digest:
+        return DEFAULT_PORT
+    return DEFAULT_PORT + int(pinned.series.split(".")[1]) * 10
+
+
+def definition_path(pinned: GitLabRelease) -> Path:
+    """Name the rendered definition file for one release pair."""
+    return STATE / "definitions" / f"gitlab-{pinned.ce_version}.yml"
+
+
+def active_pin() -> dict[str, object]:
+    """Report which release pair the laboratory is currently pinned to."""
+    path = STATE / "pin.json"
+    if not path.is_file():
+        return {"port": DEFAULT_PORT}
+    recorded = json.loads(path.read_text())
+    return recorded if isinstance(recorded, dict) else {"port": DEFAULT_PORT}
+
+
+def _display_path(path: Path) -> str:
+    """Show a laboratory path relative to the repository when it lives inside it."""
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
+def active_definition() -> Path:
+    """Return the rendered definition that container operations must address."""
+    recorded = active_pin().get("definition")
+    if isinstance(recorded, str) and (ROOT / recorded).is_file():
+        return ROOT / recorded
+    return LAB_COMPOSE
+
+
+def _active_series() -> str:
+    """
+    Report the series that the active pin rendered, defaulting to the current lab.
+
+    Nothing is pinned in a fresh checkout, and the checked-in definition is exactly that
+    current pair, so the default is a recorded version rather than a guess.
+    """
+    recorded = active_pin().get("series")
+    return recorded if isinstance(recorded, str) and recorded else CURRENT_LAB_SERIES
+
+
+def active_port() -> int:
+    """Report the host loopback port that the active laboratory listens on."""
+    port = active_pin().get("port")
+    return port if isinstance(port, int) and not isinstance(port, bool) else DEFAULT_PORT
+
+
+def active_server() -> str:
+    """Report the host API origin of the active laboratory."""
+    return f"http://127.0.0.1:{active_port()}"
+
+
+def write_state(path: Path, value: object) -> None:
+    """Persist one laboratory artifact with private permissions."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+    path.chmod(0o600)
 
 
 def prepare() -> None:
@@ -74,17 +232,134 @@ def prepare() -> None:
                 output.write(secrets.token_urlsafe(36))
 
 
+class ProbeClient:
+    """
+    Read a private project with nothing but one ``CI_JOB_TOKEN`` value.
+
+    The capability under test is what a job token can see, so this client carries no
+    administrator credential at all. Reusing :class:`LabClient` would attach the lab
+    bootstrap token to every probe, and an administrator reading a private project is
+    indistinguishable from a job token that was never able to. The response body is used
+    only to decide whether the expected marker came back; it is never returned, logged or
+    persisted.
+    """
+
+    def __init__(self, job_token: str) -> None:
+        """Bind one captured job token to one laboratory API origin."""
+        self.client = httpx.Client(
+            base_url=f"{active_server()}/api/v4",
+            headers={"JOB-TOKEN": job_token},
+            timeout=30,
+            trust_env=False,
+        )
+
+    def __enter__(self) -> Self:
+        """Support the probe context manager."""
+        return self
+
+    def __exit__(self, *exception: object) -> None:
+        """Release the probe connection."""
+        self.client.close()
+
+    def located(
+        self,
+        name: str,
+        read: str,
+        path: str,
+        *,
+        expected: str = "",
+    ) -> tuple[int | None, ProbeResult]:
+        """
+        Locate a seeded resource through the job token, reporting refusal as a result.
+
+        Listing the probe merge request and issue is itself one of the job-token reads
+        that the gate performs, so it cannot be delegated to the seeding client: a
+        resource that only an administrator can list proves nothing about the job token.
+        A refusal here is therefore the negative finding, reported rather than raised.
+        When the listing itself carries the expected marker it is also the positive
+        evidence, so the same observation is never lost by requiring a second read.
+        Only the leading identity is kept; no listed content is returned.
+        """
+        try:
+            response = self.client.get(path)
+        except httpx.HTTPError:
+            return None, ProbeResult.missing(name, read)
+        outcome = ProbeResult.observed_response(
+            name, read, response.status_code, response.text, expected
+        )
+        listed = response.json() if response.status_code in SUCCESS_STATUSES else None
+        if not isinstance(listed, list) or not listed or not isinstance(listed[0], dict):
+            return None, outcome
+        return identity(listed[0]), outcome
+
+    def outcome(
+        self,
+        name: str,
+        read: str,
+        path: str,
+        *,
+        expected: str = "",
+    ) -> ProbeResult:
+        """
+        Perform one capability probe and record only its status and payload state.
+
+        A transport failure becomes an inconclusive observation instead of an exception,
+        so one unreachable read cannot hide the results of the others.
+        """
+        try:
+            response = self.client.get(path)
+        except httpx.HTTPError:
+            return ProbeResult.missing(name, read)
+        return ProbeResult.observed_response(
+            name, read, response.status_code, response.text, expected
+        )
+
+    def paged_outcomes(
+        self,
+        path: str,
+        *,
+        expected: str = "",
+        pages: int = 3,
+    ) -> tuple[ProbeResult, ...]:
+        """
+        Probe every page of a paginated read rather than only its first page.
+
+        Pagination is part of the capability under test: the acknowledgement gate walks
+        all notes pages, so a first page that succeeds in front of a later page that is
+        refused is not a usable capability. Every page is recorded separately so the
+        report shows where the read stopped.
+        """
+        separator = "&" if "?" in path else "?"
+        return tuple(
+            self.outcome(
+                f"page-{page}",
+                "notes",
+                f"{path}{separator}per_page=20&page={page}",
+                expected=expected,
+            )
+            for page in range(1, pages + 1)
+        )
+
+
 class LabClient:
     """Seed disposable projects through the real GitLab REST interface."""
 
-    def __init__(self, token_path: Path | None = None) -> None:
+    def __init__(self) -> None:
         """Load the lab-only bootstrap credential."""
         self.client = httpx.Client(
-            base_url=f"{SERVER}/api/v4",
-            headers={"PRIVATE-TOKEN": (token_path or STATE / "admin-token").read_text().strip()},
+            base_url=f"{active_server()}/api/v4",
+            headers={"PRIVATE-TOKEN": (STATE / "admin-token").read_text().strip()},
             timeout=60,
             trust_env=False,
         )
+
+    def __enter__(self) -> Self:
+        """Support the seeding context manager without opening anything early."""
+        return self
+
+    def __exit__(self, *exception: object) -> None:
+        """Release the seeding connection."""
+        self.client.close()
 
     def request(
         self,
@@ -96,6 +371,28 @@ class LabClient:
         response = self.client.request(method, path, json=data)
         response.raise_for_status()
         return cast("JsonValue", response.json())
+
+    def project(self, path: str, namespace: int, *, visibility: str = "public") -> int:
+        """Find or create an isolated seeded project with an explicit visibility."""
+        existing = self.request("GET", f"/groups/{namespace}/projects?per_page=100")
+        if isinstance(existing, list):
+            for value in existing:
+                if isinstance(value, dict) and value.get("path") == path:
+                    return identity(value)
+        return identity(
+            self.request(
+                "POST",
+                "/projects",
+                {
+                    "name": path,
+                    "path": path,
+                    "namespace_id": namespace,
+                    "visibility": visibility,
+                    "initialize_with_readme": True,
+                    "default_branch": "main",
+                },
+            )
+        )
 
     def group(self, path: str, parent: int | None = None) -> int:
         """Find or create one namespace below the laboratory group."""
@@ -117,28 +414,6 @@ class LabClient:
                     "path": path,
                     "parent_id": parent,
                     "visibility": "public",
-                },
-            )
-        )
-
-    def project(self, path: str, namespace: int) -> int:
-        """Find or create an isolated seeded project."""
-        existing = self.request("GET", f"/groups/{namespace}/projects?per_page=100")
-        if isinstance(existing, list):
-            for value in existing:
-                if isinstance(value, dict) and value.get("path") == path:
-                    return identity(value)
-        return identity(
-            self.request(
-                "POST",
-                "/projects",
-                {
-                    "name": path,
-                    "path": path,
-                    "namespace_id": namespace,
-                    "visibility": "public",
-                    "initialize_with_readme": True,
-                    "default_branch": "main",
                 },
             )
         )
@@ -311,6 +586,51 @@ class LabClient:
             )
 
 
+def _probe_namespace(client: LabClient, team: int) -> dict[str, int]:
+    """
+    Create the private projects that the job-token probes require.
+
+    Private visibility is the point: anonymous reads of a public project prove nothing
+    about a private project, and the acknowledgement protocol only ever reads private
+    consumer merge requests. ``probe-negative`` carries no Quality Graph configuration, so
+    a publisher trigger can never reach it even if a laboratory host is misconfigured.
+    """
+    negative = client.project("probe-negative", team, visibility="private")
+    positive = client.project("probe-positive", team, visibility="private")
+    _seed_probe_notes(client, negative)
+    _seed_probe_notes(client, positive)
+    return {"probe_project": negative, "probe_positive": positive}
+
+
+def _seed_probe_notes(client: LabClient, project: int) -> None:
+    """
+    Write one marker-bearing note from the bootstrap identity.
+
+    The note gives a later probe a known payload to look for. It is written through the
+    same REST read path that the probe exercises, so the probe measures whether a job
+    token can read a note that exists, not whether a note was created.
+    """
+    existing = client.request("GET", f"/projects/{project}/issues?per_page=100")
+    issue = existing[0] if isinstance(existing, list) and existing else None
+    if issue is None:
+        issue = client.request(
+            "POST",
+            f"/projects/{project}/issues",
+            {"title": "Quality Graph job token probe", "labels": "quality-graph"},
+        )
+    marker = seeded_marker(str(identity(issue)))
+    notes = client.request(
+        "GET", f"/projects/{project}/issues/{identity(issue)}/notes?per_page=100"
+    )
+    bodies = [str(note.get("body")) for note in notes if isinstance(note, dict)]
+    if not any(marker in body for body in bodies):
+        client.request(
+            "POST",
+            f"/projects/{project}/issues/{identity(issue)}/notes",
+            {"body": marker},
+        )
+
+
 def identity(value: JsonValue) -> int:
     """Require an API-generated integer identity."""
     number = value.get("id") if isinstance(value, dict) else None
@@ -321,7 +641,12 @@ def identity(value: JsonValue) -> int:
 
 
 def seed() -> None:
-    """Initialize administration and nested consumer/publisher projects."""
+    """
+    Initialize administration and nested consumer/publisher projects.
+
+    The seeded project identities are recorded together with the active CE and Runner
+    pair, so results collected against one minor can never be attributed to another.
+    """
     sys.stdout.write(compose("exec", "-T", "gitlab", "gitlab-rails", "runner", BOOTSTRAP).decode())
     client = LabClient()
     try:
@@ -338,8 +663,10 @@ def seed() -> None:
         client.runner(consumer, "qg-execution", protected=False)
         client.runner(publisher, "qg-publisher", protected=True)
         values["publisher_user"] = seed_runtime(client, consumer, publisher)
-        (STATE / "projects.json").write_text(json.dumps(values, indent=2) + "\n")
-        sys.stdout.write(json.dumps(values, indent=2) + "\n")
+        values.update(_probe_namespace(client, team))
+        values["pin"] = active_pin()
+        write_state(STATE / "projects.json", values)
+        sys.stdout.write(json.dumps(values, indent=2, sort_keys=True) + "\n")
     finally:
         client.client.close()
 
@@ -391,27 +718,358 @@ def seed_runtime(client: LabClient, consumer: int, publisher: int) -> int:
     return bot
 
 
-def main() -> int:
-    """Run one explicit lab lifecycle operation."""
+def probe(project: str | None = None) -> dict[str, object]:
+    """
+    Report which private-project reads a ``CI_JOB_TOKEN`` can actually perform.
+
+    The probes reproduce the two reads that ``qg_gitlab.runtime._acknowledged`` performs
+    on every gate and on every retry: reading the merge request that must carry the
+    current ``head_pipeline``, and reading the notes that must carry the publisher's
+    markers. Both are executed against a private project, because anonymous access to a
+    public project proves nothing about the permissions of a private project. Results are
+    classified against what the pinned release documents, so a negative on 18.3 and a
+    positive on 18.4 are recorded evidence rather than folklore.
+
+    A job token only exists inside a running pipeline, so the probe reports every read as
+    missing unless a real pipeline wrote the token captured by
+    ``tests/gitlab/.state/probe-token``. The probes are never retried with the bootstrap
+    administrator credential, because an administrator reading a private project looks
+    identical to a capability that was never proven.
+    """
+    pinned = release(_active_series())
+    records = json.loads((STATE / "projects.json").read_text())
+    job_token = _job_token()
+    reads: tuple[ProbeResult, ...] = ()
+    observed: ProbeResult | None = None
+    if job_token is not None:
+        target = _probe_target(records, pinned, project)
+        with ProbeClient(job_token) as client:
+            reads = _read_probes(client, target, _probe_marker_bodies(records))
+            observed = _sentinel_probe(client, records)
+    capabilities = publisher_capabilities(
+        read_capabilities(reads, expectations=expectations_for(pinned)),
+        sentinel_capability(observed),
+        (_publisher_identity(records),),
+    )
+    result = report(f"{pinned.ce_version}+runner-{pinned.runner_version}", capabilities)
+    write_state(STATE / f"probe-{pinned.ce_version}.json", result)
+    return result
+
+
+def _probe_marker_bodies(records: dict[str, object]) -> dict[str, str]:
+    """Rebuild the marker bodies that a job token must be able to read back."""
+    return probe_bodies(
+        consumer=_integer(records.get("consumer"), "consumer project"),
+        pipeline=_integer(records.get("probe_pipeline"), "probe pipeline"),
+        job=_integer(records.get("probe_job"), "probe job"),
+        digest=_digest(records.get("probe_digest")),
+        flow=str(records.get("probe_flow", "quality")),
+    )
+
+
+def _read_probes(
+    client: ProbeClient,
+    project: int,
+    bodies: dict[str, str],
+) -> tuple[ProbeResult, ...]:
+    """
+    Probe the merge-request and paginated note reads that the gate depends on.
+
+    Every read carries the job token and nothing else. The bootstrap administrator
+    credential is never substituted, because an administrator reading a private project
+    looks exactly like a capability that was never proven.
+    """
+    # Listing is the first job-token read the gate performs. When it is refused, every
+    # later read on the same resource is refused with it, so the refusal is recorded
+    # against the read it belongs to instead of stopping the other probe.
+    merge_request, listed = client.located(
+        "merge-request",
+        "merge-request",
+        f"/projects/{project}/merge_requests?state=all&per_page=100",
+        expected=bodies["merge_request"],
+    )
+    issue, listed_issue = client.located(
+        "notes",
+        "notes",
+        f"/projects/{project}/issues?per_page=100",
+        expected=seeded_marker("seeded"),
+    )
+    return (
+        listed,
+        listed_issue,
+        *(
+            ()
+            if merge_request is None
+            else (
+                client.outcome(
+                    "merge-request",
+                    "merge-request",
+                    f"/projects/{project}/merge_requests/{merge_request}",
+                    expected=bodies["merge_request"],
+                ),
+                *client.paged_outcomes(
+                    f"/projects/{project}/merge_requests/{merge_request}/notes",
+                    expected=bodies["notes"],
+                ),
+            )
+        ),
+        *(
+            ()
+            if issue is None
+            else client.paged_outcomes(
+                f"/projects/{project}/issues/{issue}/notes",
+                expected=seeded_marker(str(issue)),
+            )
+        ),
+    )
+
+
+def _sentinel_probe(
+    client: ProbeClient,
+    records: dict[str, object],
+) -> ProbeResult:
+    """
+    Require proof that a trigger-supplied pipeline variable cannot be overridden.
+
+    A trigger-supplied sentinel variable would only exist if the pipeline accepted an
+    override. Reading its presence with the trigger's own job token therefore proves the
+    control that stops a trigger from replacing package indexes, tokens and the allowed
+    project list. The value is never fetched or recorded.
+    """
+    service = _integer(records.get("publisher"), "publisher project")
+    return client.outcome(
+        "sentinel",
+        "sentinel_denied",
+        f"/projects/{service}/ci/variables/{SENTINEL_VARIABLE}",
+        expected=SENTINEL_VALUE,
+    )
+
+
+def _publisher_identity(records: dict[str, object]) -> Capability:
+    """
+    Report whether the laboratory recorded which identity published the markers.
+
+    The acknowledgement gate only accepts a marker written by the configured publisher
+    account. The laboratory records that account's numeric identity at seeding time, so a
+    missing identity means the bot-ownership check has no reference point and publication
+    cannot be qualified on this version.
+    """
+    recorded = records.get("publisher_user")
+    observed = isinstance(recorded, int) and not isinstance(recorded, bool)
+    return Capability(
+        name="publisher_identity",
+        verdict=PASS if observed else UNKNOWN_VERDICT,
+        detail=(
+            "The seeded laboratory recorded the publisher identity that owns markers."
+            if observed
+            else "The seeded laboratory did not record the publisher identity that owns markers."
+        ),
+        remediation=REMEDIFICATION["publisher_identity"],
+    )
+
+
+def _probe_target(
+    records: dict[str, object],
+    pinned: GitLabRelease,
+    requested: str | None,
+) -> int:
+    """Select the private project that matches the pinned release's expectation."""
+    keys = {
+        "negative": "probe_project",
+        "positive": "probe_positive",
+    }
+    selected = requested or ("positive" if pinned.published_job_token_reads else "negative")
+    if selected not in keys:
+        message = f"probe target {selected!r} must be 'negative' or 'positive'"
+        raise ValueError(message)
+    value = records.get(keys[selected])
+    if value is None:
+        message = f"seed the laboratory before probing {pinned.ce_version}"
+        raise ValueError(message)
+    return _integer(value, "probe project")
+
+
+def _job_token() -> str | None:
+    """Read a job token captured by a real pipeline, when one was recorded."""
+    path = STATE / "probe-token"
+    return path.read_text().strip() if path.is_file() else None
+
+
+def _digest(value: object) -> str:
+    """Require a recorded declaration digest to be a usable probe marker seed."""
+    if not isinstance(value, str) or not value.strip():
+        message = "laboratory state has no declaration digest for the probe markers"
+        raise TypeError(message)
+    return value.strip()
+
+
+def _integer(value: object, label: str) -> int:
+    """Require a laboratory artifact to carry an integer identity."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        message = f"laboratory state has no integer {label}"
+        raise TypeError(message)
+    return value
+
+
+def matrix() -> None:
+    """Print the recorded version matrix and the qualification each pair carries."""
+    for selected in profiles():
+        sys.stdout.write(f"{selected.name}: {selected.purpose}\n")
+        for pinned in profile_releases(selected.name):
+            images = _matrix_images(pinned)
+            reads = ", ".join(pinned.job_token_reads) or "none documented"
+            sys.stdout.write(
+                f"  {pinned.series} CE {pinned.ce_version} + Runner {pinned.runner_version}: "
+                f"{'/'.join(pinned.qualifications)}; job-token reads: {reads}; {images}\n"
+            )
+    sys.stdout.write(
+        "Record a digest with --digest <repository>=<sha256:...> after resolving it for "
+        "the upstream tag; nothing here invents one.\n"
+    )
+
+
+def _matrix_images(pinned: GitLabRelease) -> str:
+    """Summarise whether a pair can already be pulled reproducibly."""
+    recorded = pinned.lab_ce_digest and pinned.lab_runner_digest
+    return "digests recorded" if recorded else "operator digest required"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Expose the laboratory operations and the version it is parameterized by."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("up", "seed", "status", "logs", "down", "wheels"))
-    args = parser.parse_args()
-    if args.operation == "wheels":
-        wheels()
-    elif args.operation == "up":
-        prepare()
-        sys.stdout.write("Starting GitLab; first initialization can take several minutes.\n")
-        sys.stdout.flush()
-        sys.stdout.write(compose("up", "-d", "--wait", "--wait-timeout", "900", "gitlab").decode())
-    elif args.operation == "seed":
-        seed()
-    elif args.operation == "status":
-        sys.stdout.write(compose("ps", "--all").decode())
-    elif args.operation == "logs":
-        sys.stdout.write(compose("logs", "--tail", "100", "gitlab").decode())
-    else:
-        sys.stdout.write(compose("--profile", "runners", "down").decode())
+    parser.add_argument(
+        "operation",
+        choices=("up", "pin", "seed", "probe", "matrix", "status", "logs", "down", "wheels"),
+    )
+    parser.add_argument(
+        "--version",
+        help="recorded CE release or minor series to pin, for example 18.3 or 18.4.0",
+    )
+    parser.add_argument(
+        "--digest",
+        action="append",
+        default=[],
+        metavar="REPOSITORY=SHA256",
+        help="operator-resolved image digest, repeated once per laboratory image repository",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        help="host loopback API port, for a second laboratory on another version",
+    )
+    parser.add_argument(
+        "--target",
+        choices=("negative", "positive"),
+        help="force a private probe project instead of the pinned release's expectation",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """
+    Run one explicit lab lifecycle operation and report its outcome.
+
+    Only ``pin`` and ``probe`` return a meaningful status: ``probe`` exits non-zero when
+    publication is not qualified on the pinned pair, so a recorded qualification can gate
+    a job. Everything else either succeeds or raises.
+    """
+    arguments = build_parser().parse_args(argv)
+    operations: dict[str, Callable[[], int]] = {
+        "pin": lambda: _operation_pin(arguments),
+        "up": lambda: _operation_up(arguments),
+        "seed": _run_seed,
+        "probe": lambda: _report(probe(arguments.target)),
+        "matrix": _run_matrix,
+        "wheels": _run_wheels,
+        "status": lambda: _containers(("ps", "--all")),
+        "logs": lambda: _containers(("logs", "--tail", "100", "gitlab")),
+        "down": lambda: _containers(("--profile", "runners", "down")),
+    }
+    return operations[arguments.operation]()
+
+
+def _run_seed() -> int:
+    """Seed the pinned laboratory and report success."""
+    seed()
     return 0
+
+
+def _run_matrix() -> int:
+    """Print the version matrix without contacting any instance."""
+    matrix()
+    return 0
+
+
+def _run_wheels() -> int:
+    """Publish candidate wheels into the pinned laboratory."""
+    wheels()
+    return 0
+
+
+def _containers(arguments: tuple[str, ...]) -> int:
+    """Echo one read-only container command against the pinned definition."""
+    sys.stdout.write(compose(*arguments).decode())
+    return 0
+
+
+def _operation_up(arguments: argparse.Namespace) -> int:
+    """Start exactly the pinned release pair, rendering it first when nothing is pinned."""
+    prepare()
+    if not (STATE / "pin.json").is_file():
+        pin(arguments.version or CURRENT_LAB_SERIES, _digests(arguments.digest))
+    sys.stdout.write(f"Laboratory definition: {_display_path(active_definition())}\n")
+    sys.stdout.flush()
+    sys.stdout.write(compose("up", "-d", "--wait", "--wait-timeout", "900", "gitlab").decode())
+    return 0
+
+
+def _operation_pin(arguments: argparse.Namespace) -> int:
+    """Render and report one release pair without starting a container."""
+    pinned = pin(
+        arguments.version or CURRENT_LAB_SERIES,
+        _digests(arguments.digest),
+        port=arguments.port,
+    )
+    sys.stdout.write(
+        json.dumps(
+            {
+                "series": pinned.series,
+                "ce_version": pinned.ce_version,
+                "runner_version": pinned.runner_version,
+                "definition": _display_path(active_definition()),
+                "port": active_port(),
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n"
+    )
+    return 0
+
+
+def _digests(entries: Sequence[str]) -> dict[str, str]:
+    """
+    Parse operator-supplied ``repository=digest`` pairs without inventing anything.
+
+    Only the two laboratory repositories are accepted, so a typo cannot silently direct a
+    laboratory service at an unrelated image.
+    """
+    resolved: dict[str, str] = {}
+    for entry in entries:
+        repository, separator, digest = entry.partition("=")
+        if not separator or repository not in (CE_REPOSITORY, RUNNER_REPOSITORY):
+            message = (
+                f"--digest must be {CE_REPOSITORY}=<sha256:...> or {RUNNER_REPOSITORY}=<sha256:...>"
+            )
+            raise ValueError(message)
+        resolved[repository] = digest.strip()
+    return resolved
+
+
+def _report(result: dict[str, object]) -> int:
+    """Print one capability report and signal whether publication is qualified."""
+    sys.stdout.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
+    return 0 if result.get("verdict") == PASS else 1
 
 
 def wheels() -> None:
