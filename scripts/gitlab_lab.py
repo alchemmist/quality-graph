@@ -784,7 +784,7 @@ def _allow_internal_webhook_target(client: LabClient) -> None:
     a readback that does not carry the hostname, raises here, before any webhook is
     created, rather than leaving a hook that the instance will silently refuse.
     """
-    host = httpx.URL(INTERNAL_SERVER).host
+    host = httpx.URL(INTERNAL_SERVER).netloc.decode("ascii")
     settings = client.request("GET", "/application/settings")
     existing = (
         settings.get("outbound_local_requests_whitelist") if isinstance(settings, dict) else None

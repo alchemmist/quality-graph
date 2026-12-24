@@ -733,7 +733,7 @@ def test_webhook_local_access_is_allowed_only_through_the_instance_allowlist(
     assert len(updates) == 1
     body = updates[0]["body"]
     assert isinstance(body, dict)
-    assert body.get("outbound_local_requests_whitelist") == ["gitlab"]
+    assert body.get("outbound_local_requests_whitelist") == ["gitlab:8929"]
     assert "allow_local_requests_from_web_hooks_and_services" not in body
     # The allowlist write was confirmed by reading the setting back.
     settings_reads = [
@@ -756,7 +756,11 @@ def test_the_webhook_allowlist_preserves_entries_the_instance_already_records(
 
     body = seeding("PUT", "application/settings")[0]["body"]
     assert isinstance(body, dict)
-    assert body.get("outbound_local_requests_whitelist") == ["wheelhouse", "10.0.0.0/24", "gitlab"]
+    assert body.get("outbound_local_requests_whitelist") == [
+        "wheelhouse",
+        "10.0.0.0/24",
+        "gitlab:8929",
+    ]
     assert seeding("POST", "/hooks")
 
 
