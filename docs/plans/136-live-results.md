@@ -57,3 +57,81 @@ Job 75 returned both successful JSON results, a 34,479-byte screenshot and a
 confirmed network teardown. On fresh copies of project 9's tracked files,
 `qg validate` now rejects both the root collision and the missing static stage.
 The clean include passed after regeneration.
+
+## CE 19.3.1 publisher retake
+
+The publication tests were rerun against a live GitLab CE 19.3.1 lab
+(`/tmp/qg136lab/modern`, mapped to `127.0.0.1:8930`), using local pre-release
+QG wheels installed from the lab wheelhouse — **not** the PyPI release — and
+no network egress. Read-only GET polling of the live instance produced the
+capacity and backlog assessment below; settings and jobs were not modified
+during the poll.
+
+### Publisher execution on the lab instance
+
+- The publisher job executed for real on CE 19.3.1: actual pipeline 9, job 9,
+  retried as job 31, driven by MR !1.
+- Five publication tests passed before the first failure.
+
+### Command-approval defect (LAB-09)
+
+- MR !5, pipeline 150: the Verification node's native execution failed
+  (`ci_must_pass`), yet the published summary reported the pipeline as
+  **success** with the check shown as `failed → skipped`. The test
+  `test_command_failures_cannot_be_approved` caught this: the MR head never
+  converged to failed because a whole-node approval had flipped the failed
+  execution to skipped, masking a genuine command failure. Result: 5 passed,
+  1 failed.
+- After the core fix in commit `0f6f79c` ("Stop node approvals from overriding
+  command failures", LAB-09), the retest ran against MR !6, pipeline 181:
+  the pipeline failed as expected, confirming command failures now survive
+  whole-node approval. MR !7 head 243 then exercised the same scenario on a
+  new head with the fix deployed. The captured retest log ends at `..F` (two
+  tests passed, then the log was cut before the third test's outcome or the
+  run summary, so its final result is not recorded here).
+
+### HTTPS GET proxy doctor
+
+- `qg doctor` was exercised over an HTTPS GET proxy against the rehearsal
+  consumer project 3 (`qg-lab/team/doctor-rehearsal`) and service project 2
+  (`qg-lab/team/publisher`) on CE 19.3.1 (`https://127.0.0.1:8943`, API
+  `https://127.0.0.1:8944/api/v4`). Publication-gating checks
+  `api-origin`, `server-version`, `operator`, `projects-distinct`,
+  `consumer-project`, `service-project`, `publisher-user`, `bot-access-*`,
+  `consumer-merge-checks`, branch protections, `service-variables-override`,
+  `service-shared-runners`, deployed declaration/CI/manifest/publisher parity
+  and `publisher-content` all returned PASS: **0 blocked, 2 unknown**.
+- The two unknowns are operator attestations not yet provided
+  (`publisher-runner-isolation`, `publisher-secret-controls`); their
+  remediations are confirm-and-rerun items, not observed failures.
+- The execution-only diagnostic `consumer-runners` is UNKNOWN (no runner
+  enabled for the consumer project in the rehearsal); it does not gate
+  publication.
+
+### Capacity and webhook amplification (GET-only poll)
+
+- Server: modern CE 19.3.1 omnibus, puma worker_processes=0, sidekiq
+  concurrency=5, one registered runner per project.
+- Consumer project 1 (11 jobs in 8 pipelines) carries one webhook pointed at
+  the publisher trigger endpoint (token redacted) subscribed to `job_events`
+  and `note_events` only. Each consumer job state change fires one trigger,
+  giving roughly an order-of-magnitude amplification per consumer pipeline.
+- Publisher project 2 showed 40 trigger pipelines for 40 `publish` jobs:
+  25 canceled, 6 success, 6 waiting_for_resource, 1 failed (pip retried
+  5x then gave up, `script_failure`), 1 running, 1 pending, 1 created. All
+  40 had `source=trigger`, `ref=main` — none from user pushes.
+- Resource group `quality-graph-publication` with `process_mode: unordered`
+  serializes publications to one at a time. Observed arrival rate ~0.7
+  pipelines/s during bursts versus a service rate of ~0.125 publishes/s
+  (≈4.5–5.0 s run plus ~3 s queue wait per publish) — utilization ~5.6 ≫ 1,
+  a 5–6x capacity deficit. Cancellation was the only thing that kept the
+  queue finite (standing backlog ≈ 9–10 jobs).
+- Production-hardening directions identified (retry/acknowledgement
+  semantics untouched): idempotency gating at the trigger source, avoiding
+  token-bearing GETtable webhook URLs, bounded publisher concurrency or a
+  bounded buffer instead of strict serialization, fail-fast pip wheelhouse
+  settings, per-SHA event coalescing, and `waiting_for_resource`-depth SLOs.
+  These are recommendations from this poll, not changes already applied.
+- Instance settings observed unchanged during the poll:
+  `allow_local_requests_from_web_hooks_and_services: false`, whitelist
+  `['gitlab:8929']`, `push_event_hooks_limit: 3`, `git_push_pipeline_limit: 4`.
