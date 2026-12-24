@@ -23,6 +23,9 @@ Documentation = "https://quality-graph.xyz/"
 [project.entry-points."qg.providers"]
 gitlab = "qg_gitlab:provider"
 
+[project.entry-points."qg.doctors"]
+gitlab = "qg_gitlab.doctor:main"
+
 [project.scripts]
 qg-gitlab = "qg_gitlab.runtime:main"
 

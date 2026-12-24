@@ -117,6 +117,11 @@ branch contains the generated `.qg/gitlab-publisher.yml` as `.gitlab-ci.yml`.
 The publisher installs the pinned runtime with `GIT_STRATEGY: none`; it never runs
 consumer checkout, setup commands, caches or repository scripts.
 
+Run the [publisher doctor](gitlab-doctor.md) preflight before creating the trigger,
+webhook and schedule in the steps below, and again after any GitLab upgrade or
+configuration change. It performs read-only checks and fails closed so that no
+trigger is ever registered on an unverified deployment.
+
 1. Protect the consumer target branch and publisher default branch. Configure the
    consumer's merge checks to require successful pipelines and disallow success
    from skipped pipelines.

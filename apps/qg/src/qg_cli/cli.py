@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from qg_cli import __version__
 from qg_cli.project import Project
+from qg_cli.providers import load_doctor
 from quality_graph_core.result import (
     FailureKind,
     GitLabProvenance,
@@ -66,6 +67,8 @@ def parser() -> argparse.ArgumentParser:
     schema.add_argument("--schema-version", type=int, choices=(0, 1), default=0)
     emit = result_commands.add_parser("emit", help="Emit a minimal native result")
     _emission_arguments(emit)
+    doctor = commands.add_parser("doctor", help="Run a read-only provider deployment preflight")
+    doctor.add_argument("--provider", required=True, help="Provider whose preflight to run")
     return result
 
 
@@ -97,7 +100,16 @@ def _emission_arguments(emit: argparse.ArgumentParser) -> None:
 def main(arguments: Sequence[str] | None = None) -> int:
     """Run the Quality Graph command-line interface."""
     command_parser = parser()
-    args = command_parser.parse_args(arguments)
+    tokens = sys.argv[1:] if arguments is None else list(arguments)
+    doctor_arguments: list[str] = []
+    if _requests_provider_help(tokens):
+        forwarded = [argument for argument in tokens if argument not in {"-h", "--help"}]
+        args, forwarded_arguments = command_parser.parse_known_args(forwarded)
+        doctor_arguments = [*forwarded_arguments, "--help"]
+    elif tokens and tokens[0] == "doctor":
+        args, doctor_arguments = command_parser.parse_known_args(tokens)
+    else:
+        args = command_parser.parse_args(tokens)
     try:
         if args.command in {"init", "generate", "generated-files", "validate", "schema"}:
             return _project_command(args)
@@ -105,10 +117,27 @@ def main(arguments: Sequence[str] | None = None) -> int:
             return _result_command(command_parser, args)
         if args.command == "github":
             return _github_command(command_parser, args)
+        if args.command == "doctor":
+            return _doctor_command(args, doctor_arguments)
     except (ModuleNotFoundError, OSError, RuntimeError, TypeError, ValueError) as error:
         command_parser.error(str(error))
     command_parser.print_help()
     return 0
+
+
+def _requests_provider_help(tokens: list[str]) -> bool:
+    """Report whether doctor help should come from the provider-owned parser."""
+    if not tokens or tokens[0] != "doctor":
+        return False
+    has_provider = any(
+        argument == "--provider" or argument.startswith("--provider=") for argument in tokens
+    )
+    return has_provider and any(argument in {"-h", "--help"} for argument in tokens[1:])
+
+
+def _doctor_command(args: argparse.Namespace, provider_arguments: Sequence[str]) -> int:
+    """Run the provider-owned read-only doctor preflight."""
+    return load_doctor(args.provider)(provider_arguments)
 
 
 def _github_command(command_parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
