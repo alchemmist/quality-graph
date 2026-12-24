@@ -369,7 +369,16 @@ def test_node_ignore_reversibly_unblocks_aggregate(fake_github: FakeGitHubScenar
 
 
 @pytest.mark.parametrize(
-    "case", ["copy", "new-execution", "different-steps", "missing-original", "duplicate"]
+    "case",
+    [
+        "copy",
+        "no-steps",
+        "empty-steps",
+        "new-execution",
+        "different-steps",
+        "missing-original",
+        "duplicate",
+    ],
 )
 def test_retained_jobs_with_new_github_ids(fake_github: FakeGitHubScenario, case: str) -> None:
     payload = scenario([node_result(3)])
@@ -383,6 +392,10 @@ def test_retained_jobs_with_new_github_ids(fake_github: FakeGitHubScenario, case
         completed_at="2026-12-23T21:54:24Z",
         steps=[{"name": "Run Formatting", "conclusion": "success"}],
     )
+    if case == "no-steps":
+        del original["steps"]
+    if case == "empty-steps":
+        original["steps"] = []
     clone = original | {"id": 31, "run_attempt": 3, "created_at": "2026-12-24T09:59:26Z"}
     jobs["3"].append(clone)
     if case == "new-execution":
@@ -395,4 +408,4 @@ def test_retained_jobs_with_new_github_ids(fake_github: FakeGitHubScenario, case
     if case == "duplicate":
         jobs["3"].append(clone)
     check = publish_scenario(fake_github, payload)
-    assert check["conclusion"] == ("success" if case == "copy" else "failure")
+    assert check["conclusion"] == ("success" if case in {"copy", "empty-steps"} else "failure")

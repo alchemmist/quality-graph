@@ -193,6 +193,7 @@ def _same_execution(copy: dict[str, JsonValue], job: dict[str, JsonValue]) -> bo
         and UTC_SECOND.fullmatch(created) is not None
         and created < str(copy["created_at"])
         and started <= str(copy["completed_at"])
+        and isinstance(job.get("steps"), list)
         and all(
             copy.get(key) == job.get(key)
             for key in ("started_at", "completed_at", "conclusion", "steps")
