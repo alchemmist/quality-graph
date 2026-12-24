@@ -185,9 +185,25 @@ def publishes_mr(graph: Graph, flow_id: str) -> bool:
     )
 
 
+def _legacy_compatible(value: JsonValue) -> JsonValue:
+    """Omit empty node extensions so unchanged declarations keep their digest."""
+    if isinstance(value, dict):
+        return {
+            key: _legacy_compatible(item)
+            for key, item in value.items()
+            if key not in {"after_script", "artifact_paths"} or item
+        }
+    if isinstance(value, (list, tuple)):
+        return [_legacy_compatible(item) for item in value]
+    return value
+
+
 def graph_digest(graph: Graph) -> str:
     """Bind execution and policy to a canonical complete declaration."""
-    encoded = json.dumps(asdict(graph), sort_keys=True, separators=(",", ":"))
+    # Empty after-script and artifact declarations are omitted so graphs that do
+    # not use them keep the digest already committed in generated manifests and
+    # markers from before those fields existed.
+    encoded = json.dumps(_legacy_compatible(asdict(graph)), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
