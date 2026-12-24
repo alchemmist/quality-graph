@@ -100,6 +100,10 @@ def compose(*arguments: str) -> bytes:
     if binary is None:
         message = "docker-compose is required for the GitLab pilot laboratory"
         raise RuntimeError(message)
+    # Re-verify the rendered file offline before anything addresses Docker, so
+    # a definition edited since the pin cannot smuggle a host socket or a
+    # published port into a running laboratory.
+    verify_document(load_document(active_definition()))
     return run(compose_command(binary, lab.docker_context(), active_definition(), *arguments))
 
 
@@ -134,7 +138,11 @@ def pin(
     resolved = lab.resolve_port(pinned, port)
     document = pilot_document(pinned, digests, resolved)
     PILOT.mkdir(mode=0o700, parents=True, exist_ok=True)
-    DEFINITION.write_text(yaml.safe_dump(document, sort_keys=False, width=100))
+    # Private from the first byte on disk, without a world-readable window.
+    with os.fdopen(
+        os.open(DEFINITION, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w"
+    ) as output:
+        output.write(yaml.safe_dump(document, sort_keys=False, width=100))
     DEFINITION.chmod(0o600)
     lab.write_state(
         PIN,
@@ -297,7 +305,23 @@ def verify_document(document: Mapping[str, object]) -> None:
     if "lab" not in dind.get("networks", []):
         message = f"{DIND_SERVICE} must live on the private lab network alone"
         raise PilotRenderError(message)
+    for name in RUNNER_SERVICES:
+        _verify_runner_service(services, name)
     _verify_pinned_images(document)
+
+
+def _verify_runner_service(services: Mapping[str, object], name: str) -> None:
+    """Keep every runner service offline, TLS-authenticated and unpublished."""
+    service = services.get(name)
+    if not isinstance(service, dict):
+        message = f"the pilot Compose document has no {name} service"
+        raise PilotRenderError(message)
+    if service.get("ports"):
+        message = f"the {name} service must publish no host port"
+        raise PilotRenderError(message)
+    if not any(str(item) == f"{CERTIFICATES}:/certs:ro" for item in service.get("volumes", ())):
+        message = f"the {name} service must mount the DinD certificates read-only"
+        raise PilotRenderError(message)
 
 
 def _verify_pinned_images(document: Mapping[str, object]) -> None:
@@ -324,6 +348,11 @@ def runner_config(token: str, name: str) -> str:
     inside the isolated daemon, and ``concurrent = 1`` keeps shared loopback
     ports collision-free. One concurrent executor is the point: the pilot
     measures real execution on one pinned pair, not throughput.
+
+    ``privileged`` lives under ``[runners.docker]``: a 16.11 Runner reads its
+    Docker executor options from that table alone and silently ignores the same
+    key on the runner, so a misplaced value would leave pilot jobs
+    unprivileged against the DinD daemon without any error.
     """
     if not token:
         message = "a runner registration token is required to render the pilot runner config"
@@ -337,8 +366,8 @@ def runner_config(token: str, name: str) -> str:
             f"url = {json.dumps(lab.INTERNAL_SERVER)}",
             f"token = {json.dumps(token)}",
             'executor = "docker"',
-            "privileged = true",
             "[runners.docker]",
+            "privileged = true",
             'image = "python:3.12-slim"',
             f'host = "tcp://{DIND_SERVICE}:{DIND_TLS_PORT}"',
             # The generated server certificate carries the DinD service hostname,
@@ -537,6 +566,19 @@ def _operation_config(arguments: argparse.Namespace) -> int:
     live pilot workflow does as soon as a laboratory accepts container commands.
     """
     source = arguments.token_file or (PILOT / "runner-token")
+    if not source.is_file():
+        message = (
+            f"no runner registration token at {source}; capture one from the pilot "
+            "project before rendering the runner configuration"
+        )
+        raise PilotRenderError(message)
+    permissions = source.stat().st_mode & 0o777
+    if permissions & 0o077:
+        message = (
+            f"{source} is readable by group or others ({oct(permissions)}); restrict it "
+            "with chmod 600 before the pilot consumes the registration token"
+        )
+        raise PilotRenderError(message)
     token = source.read_text().strip()
     destination = write_runner_config(token, "qg-pilot-runner")
     sys.stdout.write(f"Runner configuration: {destination}\n")
