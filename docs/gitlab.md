@@ -210,8 +210,8 @@ graph digest, flow and operation. GitHub run attempts are not used.
 
 Missing, malformed, mismatched or conflicting evidence cannot establish success.
 A current job cannot reuse an older retried job's artifact. Findings are approvable
-only after admission; finding approvals do not suppress command failures. Explicit whole-node ignore can skip a command
-failure, but not protocol or infrastructure failures. Native cancellation is published as `canceled`.
+only after admission; approvals do not suppress command failures. No approval, including
+explicit whole-node ignore, can skip a command, protocol or infrastructure failure. Native cancellation is published as `canceled`.
 Bounded evidence handling for large report artifacts is described in
 [GitLab evidence admission](gitlab-evidence.md).
 

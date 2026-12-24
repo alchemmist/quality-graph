@@ -12,8 +12,8 @@ Required result data includes:
 - repository, pull request, head SHA, run, attempt, and graph-digest provenance.
 
 `failureKind` distinguishes quality, command, adapter, protocol, cancellation, and
-infrastructure failures. Finding and file approvals affect only quality failures; whole-node ignore also covers command failures. Adapter and command failures
-cannot be hidden through finding approval.
+infrastructure failures. Finding, file and whole-node approvals affect only quality failures. Adapter and command
+failures cannot be hidden through any approval.
 
 Finding IDs must represent semantic identity rather than line position. SARIF uses partial
 fingerprints when available; JUnit uses suite, class, test, failure type, and message. Moving

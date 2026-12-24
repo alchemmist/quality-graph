@@ -100,7 +100,7 @@ def test_non_quality_failure_cannot_be_approved(failure: FailureKind) -> None:
     assert checked[ControlKind.FINDING, "error"] is False
 
 
-@pytest.mark.parametrize("failure", [FailureKind.QUALITY, FailureKind.COMMAND])
+@pytest.mark.parametrize("failure", [FailureKind.QUALITY])
 def test_node_approval_skips_failure_without_findings(failure: FailureKind) -> None:
     graph = Graph.from_yaml(GRAPH.replace("files: true", "files: true\n        node: true"))
     failed = Result(
@@ -119,6 +119,64 @@ def test_node_approval_skips_failure_without_findings(failure: FailureKind) -> N
         effective_graph(graph, {"lint": failed}, set()).results["lint"].status
         is ResultStatus.FAILED
     )
+
+
+def test_node_approval_cannot_skip_a_command_failure() -> None:
+    graph = Graph.from_yaml(GRAPH.replace("files: true", "files: true\n        node: true"))
+    failed = Result(
+        "lint",
+        "Lint",
+        ResultStatus.FAILED,
+        Provenance("owner/repository", "a" * 40, 1, 1, "b" * 64, 42),
+        FailureKind.COMMAND,
+    )
+    approval = ApprovalTarget(ControlKind.NODE, "lint")
+
+    effective = effective_graph(graph, {"lint": failed}, {approval})
+    suppressed = effective_graph(graph, {"lint": failed}, {approval})
+
+    # The failure stays a genuine command failure and the node exposes no
+    # whole-node approval target at all.
+    assert effective.results["lint"].status is ResultStatus.FAILED
+    assert effective.results["lint"].failure_kind is FailureKind.COMMAND
+    assert suppressed.results["lint"].status is ResultStatus.FAILED
+    assert not any(
+        target.kind is ControlKind.NODE and target.target == "lint" for target in effective.targets
+    )
+    assert approval not in effective.approvals
+
+
+def test_a_preexecuted_node_approval_still_cannot_skip_a_later_command_failure() -> None:
+    graph = Graph.from_yaml(GRAPH.replace("files: true", "files: true\n        node: true"))
+    passed = Result(
+        "lint",
+        "Lint",
+        ResultStatus.PASSED,
+        Provenance("owner/repository", "a" * 40, 1, 1, "b" * 64, 42),
+    )
+    failed = replace(passed, status=ResultStatus.FAILED, failure_kind=FailureKind.COMMAND)
+    approval = ApprovalTarget(ControlKind.NODE, "lint")
+
+    # Approval is legitimately recorded while the node passes, yet a command
+    # failure on the new head keeps the effective result failed.
+    assert effective_graph(graph, {"lint": passed}, {approval}).results["lint"].status is (
+        ResultStatus.SKIPPED
+    )
+
+    assert effective_graph(graph, {"lint": failed}, {approval}).results["lint"].status is (
+        ResultStatus.FAILED
+    )
+
+
+def test_missing_evidence_offers_no_approval_targets() -> None:
+    graph = Graph.from_yaml(GRAPH.replace("files: true", "files: true\n        node: true"))
+    approval = ApprovalTarget(ControlKind.NODE, "lint")
+
+    effective = effective_graph(graph, {}, {approval})
+
+    assert effective.results == {}
+    assert effective.targets == frozenset()
+    assert approval not in effective.approvals
 
 
 def test_missing_results_produce_no_targets_or_effective_results() -> None:
