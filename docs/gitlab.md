@@ -4,8 +4,22 @@ The GitLab provider is a separate Python distribution, `quality-graph-gitlab`.
 Install it alongside the CLI at the same exact release version. The GitLab runtime
 does not depend on the GitHub provider, GitHub Actions or GitHub credentials.
 
-The PyPI commands below require a release that includes the new GitLab distribution.
-For development, the local laboratory installs built wheels instead.
+## Choose a deployment mode
+
+- **Native execution:** GitLab CE 16.11.10 with Runner 16.11.4 is the oldest
+  combination tested for this pilot. Use `presentation: none` and the
+  [execution-only starter](#execution-only-starter). This is compatibility
+  evidence, not a recommendation to stay on an unsupported security release.
+- **Trusted MR publication:** use a maintained, fully patched GitLab release.
+  The job-token protocol requires at least 18.4; this is a prerequisite, not
+  certification of every release since 18.4. We exercised publication on CE
+  19.3.1 with Runner 19.3.0. Run the [publisher preflight](gitlab-doctor.md)
+  before enabling any trigger. On CE 16.11.10, even public projects denied
+  the MR notes read, and the publisher could not enforce `no_one_allowed`.
+  Upgrade rather than exposing a write token to consumer jobs.
+
+See the [local GitLab results](plans/136-live-results.md) for tested scenarios
+and limitations.
 
 ## Install and initialize
 
@@ -51,7 +65,7 @@ qg validate
 ### Execution-only starter
 
 The default starter targets an instance with publisher support. On an older pin such
-as GitLab CE 16.11, where the publisher webhook and job-token flows are unavailable,
+as GitLab CE 16.11, where the required job-token reads are unavailable,
 first-run generation would otherwise block on the missing publisher identity. The
 explicit opt-in avoids that dead end without changing default behavior:
 
