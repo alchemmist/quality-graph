@@ -458,7 +458,7 @@ def test_browser_job_image_is_reproducible_from_the_recorded_dockerfile() -> Non
     # Every tool the job shell invokes is ARG-pinned, never :latest nor unset.
     for pin in (
         "ARG DOCKER_CLI_VERSION=27.5.1",
-        "ARG DOCKER_COMPOSE_VERSION=v2.35.0",
+        "FROM docker:${DOCKER_CLI_VERSION}-cli AS tools",
         "ARG PLAYWRIGHT_VERSION=1.51.0",
     ):
         assert pin in dockerfile, pin
