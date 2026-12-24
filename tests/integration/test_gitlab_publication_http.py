@@ -12,7 +12,8 @@ import yaml
 from qg_gitlab import api as gitlab_api
 from qg_gitlab.api import HttpGitLab
 from qg_gitlab.compiler import graph_digest, starter
-from qg_gitlab.publication import publish_merge_request
+from qg_gitlab.markers import execution_marker
+from qg_gitlab.publication import SUMMARY_MARKER, publish_merge_request
 from quality_graph_core.graph import Graph
 from quality_graph_core.result import FailureKind, GitLabProvenance, Result, ResultStatus
 
@@ -222,3 +223,50 @@ def test_gitlab_oversized_archive_fails_closed_without_a_single_file_request(
     single = "/api/v4/projects/1/jobs/90/artifacts/.qg/results/mr/quality.json"
     assert single not in paths
     assert "/api/v4/projects/1/jobs/90/artifacts" in paths
+
+
+def test_gitlab_retry_updates_the_owned_summary_in_place(
+    fake_gitlab: FakeGitLabScenario,
+) -> None:
+    """Regression: a retried job attempt must update the one managed note, not duplicate it."""
+    graph, _source = graph_for(fake_gitlab)
+    digest = graph_digest(graph)
+    fake_gitlab.reset(scenario(fake_gitlab, [result_for(fake_gitlab, 90)]))
+    assert publish(fake_gitlab) == "success"
+    retry = scenario(fake_gitlab, [result_for(fake_gitlab, 95)])
+    jobs = retry["jobs"]["1:200"]
+    assert isinstance(jobs, list)
+    obj_or_dict = jobs[0]
+    assert isinstance(obj_or_dict, dict)
+    first = dict(obj_or_dict)
+    first.update(id=95, web_url=f"{fake_gitlab.base_url}/jobs/95")
+    jobs[0] = first
+    retry["artifacts"] = {"1:95": archive([result_for(fake_gitlab, 95)])}
+    fake_gitlab.reset(retry)
+    with HttpGitLab(fake_gitlab.base_url, "publisher-token") as api:
+        outcome = publish_merge_request(api, 1, 4)
+    assert outcome is not None
+    assert outcome.state == "success"
+    assert outcome.changed, "a new job attempt must change the published artefacts"
+    snapshot = fake_gitlab.snapshot()
+    notes = snapshot["notes"]["1:4"]
+    assert isinstance(notes, list)
+    managed = [
+        note for note in notes if isinstance(note["body"], str) and SUMMARY_MARKER in note["body"]
+    ]
+    assert len(managed) == 1, "the retried summary must replace the managed note, not add one"
+    body = str(managed[0]["body"])
+    assert execution_marker(1, 200, 95, digest) in body
+    assert execution_marker(1, 200, 90, digest) not in body
+    assert f"{fake_gitlab.base_url}/jobs/95" in body
+    assert "jobs/90" not in body
+    assert "[logs: Quality]" in body
+    assert len(body) <= 900_000
+    posts = [
+        request
+        for request in snapshot["requests"]
+        if isinstance(request["path"], str)
+        and request["path"].endswith("/notes")
+        and request["method"] == "POST"
+    ]
+    assert len(posts) == 1, "the retry must reuse the existing managed note via PUT"

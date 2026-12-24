@@ -49,6 +49,8 @@ OMISSION_SUFFIX = " checks are not shown in this diagram"
 IDENTIFIER_PREFIX = "qg"
 IDENTIFIER_DIGITS = 12
 MAX_DIAGRAM_NODES = 100
+PRINTABLE_MINIMUM = 0x20
+DELETE_MARK = 0x7F
 MAX_DIAGRAM_TITLE = 60
 MAX_DIAGRAM_STATE = 24
 MAX_LISTING_TITLE = 120
@@ -139,7 +141,14 @@ def diagram_label(title: str, node_id: str, native: str, effective: str) -> str:
 def job_link(job_url: str, label: str) -> str:
     """Return a validated job link, or nothing when GitLab gave no usable URL."""
     unsafe = frozenset(' \t\r\n"<>{}[]()\\')
-    if not job_url.startswith(("http://", "https://")) or unsafe.intersection(job_url):
+    if (
+        not job_url.startswith(("http://", "https://"))
+        or unsafe.intersection(job_url)
+        or any(
+            ord(character) < PRINTABLE_MINIMUM or ord(character) == DELETE_MARK
+            for character in job_url
+        )
+    ):
         return ""
     return f"[logs: {_without_markup(label)}]({job_url})"
 
@@ -167,14 +176,15 @@ def _state(
     result = results.get(node.id)
     effective = effective_label(result.status.value if result is not None else None)
     title = _single_line(node.title) or node.id
-    # A title two checks share is not enough to point at one of them, so both carry an identifier.
-    label = names.get(node.id) or _without_note_syntax(title)
+    # A title two checks share is not enough to point at one of them, so the lookup name
+    # already carries an identifier that the title cap cannot cut away.
+    label = names.get(node.id) or _single_line(_without_note_syntax(title))[:MAX_LISTING_TITLE]
     # Only dependencies the event projection selected are named; the shared graph may keep more.
     needed = tuple(
         _single_line(names[dependency]) for dependency in node.needs if dependency in names
     )
     return NodeState(
-        label=label[:MAX_LISTING_TITLE],
+        label=label,
         native=_without_note_syntax(native),
         effective=_without_note_syntax(effective),
         link=job_link(item.job_url, _without_markup(title)),
@@ -183,15 +193,29 @@ def _state(
     )
 
 
+def _carrying_identifier(name: str, node_id: str) -> str:
+    """Append one identifier that the listing title limit cannot cut away."""
+    suffix = f" ({node_id})"
+    return f"{_single_line(name)[: MAX_LISTING_TITLE - len(suffix)]}{suffix}"
+
+
 def _display_names(graph: Graph) -> dict[str, str]:
     """Name checks unambiguously so one dependency name cannot point at two checks."""
     titles = [_single_line(node.title) or node.id for node in graph.nodes]
     repeated = {title for title in titles if titles.count(title) > 1}
-    return {
-        node.id: _without_note_syntax(title if title not in repeated else f"{title} ({node.id})")[
-            :MAX_LISTING_TITLE
-        ]
+    names = {
+        node.id: (
+            _carrying_identifier(_without_note_syntax(title), node.id)
+            if title in repeated
+            else _single_line(_without_note_syntax(title))[:MAX_LISTING_TITLE]
+        )
         for node, title in zip(graph.nodes, titles, strict=True)
+    }
+    # Escaping or the title cap can also make two different declared names render alike.
+    collisions = {name for name in names.values() if list(names.values()).count(name) > 1}
+    return {
+        node_id: name if name not in collisions else _carrying_identifier(name, node_id)
+        for node_id, name in names.items()
     }
 
 
