@@ -18,13 +18,14 @@ from typing import TYPE_CHECKING
 import pytest
 import scripts.gitlab_pilot_runner as pilot
 import yaml
-from scripts.gitlab_compose import load_document
+from scripts.gitlab_compose import ComposeValue, load_document
 from scripts.gitlab_versions import CE_REPOSITORY, RUNNER_REPOSITORY, release
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
+RECORDED_REGISTRATION = "glrt-pilot-registration-token"
 DIGESTS = {
     CE_REPOSITORY: f"sha256:{'a' * 64}",
     RUNNER_REPOSITORY: f"sha256:{'b' * 64}",
@@ -52,7 +53,7 @@ def gitignore_covers(name: str) -> bool:
     return name in ignored or ".state/" in ignored
 
 
-def document() -> dict[str, object]:
+def document() -> dict[str, ComposeValue]:
     """Render the pilot Compose document the way ``pin`` does."""
     return pilot.pilot_document(release("16.11"), DIGESTS)
 
@@ -180,7 +181,7 @@ def test_runner_privilege_is_set_where_runner_16_11_reads_it() -> None:
     assert docker_options["network_mode"] == "host"
     assert docker_options["pull_policy"] == "if-not-present"
     assert runner["url"] == "http://gitlab:8929"
-    assert runner["token"] == "glrt-pilot-registration-token"  # noqa: S105
+    assert runner["token"] == RECORDED_REGISTRATION
     assert parsed["concurrent"] == 1
 
 

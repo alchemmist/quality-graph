@@ -30,6 +30,9 @@ from scripts.gitlab_versions import (
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+type ComposeScalar = str | int | float | bool | None
+type ComposeValue = ComposeScalar | list[ComposeValue] | dict[str, ComposeValue]
+
 
 class RenderError(ValueError):
     """Explain why a Compose document cannot be pinned to a recorded release."""
@@ -42,29 +45,29 @@ LAB_PREFIXES = (CE_REPOSITORY, RUNNER_REPOSITORY)
 DIGEST_LENGTH = len("sha256:") + 64
 
 
-def load_document(path: Path) -> dict[str, object]:
+def load_document(path: Path) -> dict[str, ComposeValue]:
     """Read one Compose mapping without following anchors from another file."""
     value = yaml.safe_load(path.read_text())
     if not isinstance(value, dict):
         message = f"{path} must define a Compose mapping"
         raise RenderError(message)
-    return cast("dict[str, object]", value)
+    return cast("dict[str, ComposeValue]", value)
 
 
 def rendered_document(
-    document: Mapping[str, object],
+    document: Mapping[str, ComposeValue],
     pinned: GitLabRelease,
     digests: Mapping[str, str],
     *,
     port: int | None = None,
-) -> dict[str, object]:
+) -> dict[str, ComposeValue]:
     """
     Return a copy of ``document`` whose GitLab images point at one pinned pair.
 
     ``port`` additionally rebinds the host loopback port, so two laboratories on
     different versions cannot collide on the same address.
     """
-    rendered = cast("dict[str, object]", yaml.safe_load(yaml.safe_dump(dict(document))))
+    rendered = cast("dict[str, ComposeValue]", yaml.safe_load(yaml.safe_dump(dict(document))))
     services = rendered.get("services")
     if not isinstance(services, dict):
         message = "laboratory Compose document has no services mapping"
@@ -99,7 +102,7 @@ def render(
     return destination
 
 
-def images_of(document: Mapping[str, object]) -> tuple[str, ...]:
+def images_of(document: Mapping[str, ComposeValue]) -> tuple[str, ...]:
     """List every container image reference a rendered laboratory will pull."""
     services = document.get("services")
     if not isinstance(services, dict):
@@ -115,21 +118,21 @@ def images_of(document: Mapping[str, object]) -> tuple[str, ...]:
     return tuple(images)
 
 
-def _service(services: dict[str, object], name: str) -> dict[str, object]:
+def _service(services: dict[str, ComposeValue], name: str) -> dict[str, ComposeValue]:
     service = services.get(name)
     if not isinstance(service, dict):
         message = f"laboratory Compose document has no {name} service"
         raise RenderError(message)
-    return cast("dict[str, object]", service)
+    return cast("dict[str, ComposeValue]", service)
 
 
-def _rebind(service: dict[str, object], port: int) -> None:
+def _rebind(service: dict[str, ComposeValue], port: int) -> None:
     """Replace the API loopback binding and readiness URL with the requested host port."""
     bindings = service.get("ports")
     if not isinstance(bindings, list):
         message = "the GitLab service must publish an API port"
         raise RenderError(message)
-    updated: list[object] = []
+    updated: list[ComposeValue] = []
     replaced = False
     for binding in bindings:
         text = str(binding)
@@ -147,7 +150,7 @@ def _rebind(service: dict[str, object], port: int) -> None:
     _swap_alias(service, port)
 
 
-def _swap_service_port(service: dict[str, object], port: int) -> None:
+def _swap_service_port(service: dict[str, ComposeValue], port: int) -> None:
     """Rewrite the readiness URL, which is a list of command arguments."""
     healthcheck = service.get("healthcheck")
     if isinstance(healthcheck, dict) and isinstance(healthcheck.get("test"), list):
@@ -163,7 +166,7 @@ def _swap_service_port(service: dict[str, object], port: int) -> None:
         }
 
 
-def _swap_alias(service: dict[str, object], port: int) -> None:
+def _swap_alias(service: dict[str, ComposeValue], port: int) -> None:
     """
     Make the container listen on the same port the host binding uses.
 
@@ -181,7 +184,7 @@ def _swap_alias(service: dict[str, object], port: int) -> None:
         ]
 
 
-def _swap_setting(environment: object, port: int) -> object:
+def _swap_setting(environment: ComposeValue, port: int) -> ComposeValue:
     """Move the Omnibus ``external_url`` listener to the laboratory's own port."""
     if not isinstance(environment, dict):
         return environment
@@ -192,7 +195,7 @@ def _swap_setting(environment: object, port: int) -> object:
     return {**environment, "GITLAB_OMNIBUS_CONFIG": moved}
 
 
-def _swap_port(value: object, port: int) -> object:
+def _swap_port(value: ComposeValue, port: int) -> ComposeValue:
     """Rewrite the laboratory API port inside one health check or configuration value."""
     if isinstance(value, str):
         return value.replace("8929", str(port))
@@ -201,7 +204,7 @@ def _swap_port(value: object, port: int) -> object:
     return value
 
 
-def _pin_environment(service: dict[str, object], pinned: GitLabRelease) -> None:
+def _pin_environment(service: dict[str, ComposeValue], pinned: GitLabRelease) -> None:
     """Record the pinned pair where an operator can see it inside the container."""
     environment = service.get("environment")
     if environment is None:
@@ -214,7 +217,7 @@ def _pin_environment(service: dict[str, object], pinned: GitLabRelease) -> None:
     service["environment"] = environment
 
 
-def _pin_platform(service: dict[str, object], pinned: GitLabRelease) -> None:
+def _pin_platform(service: dict[str, ComposeValue], pinned: GitLabRelease) -> None:
     """
     Request the platform a single-architecture CE image was observed on.
 
@@ -229,7 +232,7 @@ def _pin_platform(service: dict[str, object], pinned: GitLabRelease) -> None:
 
 
 def _verify(
-    rendered: Mapping[str, object],
+    rendered: Mapping[str, ComposeValue],
     pinned: GitLabRelease,
     digests: Mapping[str, str],
 ) -> None:
@@ -244,7 +247,7 @@ def _verify(
     services = rendered.get("services")
     if isinstance(services, dict):
         for name in ("gitlab", *RUNNER_SERVICES):
-            service = _service(cast("dict[str, object]", services), name)
+            service = _service(cast("dict[str, ComposeValue]", services), name)
             if service.get("build") is not None:
                 message = f"the {name} service must not build a mutable image"
                 raise RenderError(message)

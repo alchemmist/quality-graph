@@ -24,6 +24,9 @@ from typing import TYPE_CHECKING, cast
 if TYPE_CHECKING:
     from scripts.gitlab_versions import GitLabRelease
 
+type JsonScalar = str | int | float | bool | None
+type JsonValue = JsonScalar | list[JsonValue] | dict[str, JsonValue]
+
 ALLOWED = "allowed"
 DENIED = "denied"
 UNKNOWN = "unknown"
@@ -37,9 +40,7 @@ DENIAL_STATUSES = frozenset(
 )
 SUCCESS_STATUSES = frozenset(range(200, 300))
 
-PASS = "PASS"  # noqa: S105
-BLOCKED = "BLOCKED"
-UNKNOWN_VERDICT = "UNKNOWN"
+PASS, BLOCKED, UNKNOWN_VERDICT = ("PASS", "BLOCKED", "UNKNOWN")
 
 PUBLISHER_READS = ("merge-request", "notes")
 REMEDIFICATION = {
@@ -91,7 +92,7 @@ class ProbeResult:
         name: str,
         read: str,
         status: int,
-        payload: object,
+        payload: JsonValue,
         expected: str,
     ) -> ProbeResult:
         """Classify one response by status and by whether the expected payload came back."""
@@ -122,7 +123,7 @@ class Capability:
         return self.verdict != PASS
 
 
-def payload_state(payload: object, expected: str) -> str:
+def payload_state(payload: JsonValue, expected: str) -> str:
     """Report whether an API payload carries the credential-free probe marker."""
     if not expected:
         return UNKNOWN
@@ -248,7 +249,7 @@ def expectations_for(pinned: GitLabRelease) -> dict[str, str]:
     }
 
 
-def report(label: str, capabilities: tuple[Capability, ...]) -> dict[str, object]:
+def report(label: str, capabilities: tuple[Capability, ...]) -> dict[str, JsonValue]:
     """Project one version's capability verdicts into a credential-free report mapping."""
     blockers = [item.verdict for item in capabilities if item.blocking]
     return {

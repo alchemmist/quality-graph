@@ -52,6 +52,7 @@ import scripts.gitlab_lab as lab
 from scripts.gitlab_compose import (
     LAB_COMPOSE,
     RUNNER_SERVICES,
+    ComposeValue,
     compose_command,
     images_of,
     load_document,
@@ -152,7 +153,7 @@ def pin(
     return pinned
 
 
-def active_pin() -> dict[str, object]:
+def active_pin() -> dict[str, ComposeValue]:
     """Report which pilot pair the laboratory is currently pinned to."""
     if not PIN.is_file():
         return {}
@@ -182,7 +183,7 @@ def pilot_document(
     pinned: GitLabRelease,
     digests: Mapping[str, str],
     port: int | None = None,
-) -> dict[str, object]:
+) -> dict[str, ComposeValue]:
     """
     Render the pilot Compose document from the laboratory template.
 
@@ -198,7 +199,7 @@ def pilot_document(
     return rendered
 
 
-def _services(document: dict[str, object]) -> dict[str, object]:
+def _services(document: dict[str, ComposeValue]) -> dict[str, ComposeValue]:
     services = document.get("services")
     if not isinstance(services, dict):
         message = "the pilot Compose document has no services mapping"
@@ -206,7 +207,7 @@ def _services(document: dict[str, object]) -> dict[str, object]:
     return services
 
 
-def remove_host_sockets(document: dict[str, object]) -> None:
+def remove_host_sockets(document: dict[str, ComposeValue]) -> None:
     """
     Strip the host Docker socket from every runner service.
 
@@ -231,7 +232,7 @@ def remove_host_sockets(document: dict[str, object]) -> None:
         service["volumes"] = [*kept, f"{CERTIFICATES}:/certs:ro"]
 
 
-def add_dind(document: dict[str, object]) -> None:
+def add_dind(document: dict[str, ComposeValue]) -> None:
     """
     Add the one TLS-only Docker-in-Docker service that pilot jobs may use.
 
@@ -263,7 +264,7 @@ def add_dind(document: dict[str, object]) -> None:
     volumes.setdefault(DIND_STORAGE)
 
 
-def verify_document(document: Mapping[str, object]) -> None:
+def verify_document(document: Mapping[str, ComposeValue]) -> None:
     """
     Fail closed over every isolation rule the pilot definition must satisfy.
 
@@ -303,7 +304,7 @@ def verify_document(document: Mapping[str, object]) -> None:
     _verify_pinned_images(document)
 
 
-def _verify_runner_service(services: Mapping[str, object], name: str) -> None:
+def _verify_runner_service(services: Mapping[str, ComposeValue], name: str) -> None:
     """Keep every runner service offline, TLS-authenticated and unpublished."""
     service = services.get(name)
     if not isinstance(service, dict):
@@ -317,7 +318,7 @@ def _verify_runner_service(services: Mapping[str, object], name: str) -> None:
         raise PilotRenderError(message)
 
 
-def _verify_pinned_images(document: Mapping[str, object]) -> None:
+def _verify_pinned_images(document: Mapping[str, ComposeValue]) -> None:
     """Require the laboratory images to stay pinned to immutable digests."""
     for image in images_of(document):
         repository, separator, reference = image.partition("@")
