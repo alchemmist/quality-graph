@@ -52,19 +52,20 @@ import re
 import secrets
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Self, cast
+from typing import TYPE_CHECKING, Self, cast
 
 import httpx
 import yaml
 from scripts.gitlab_capability import BLOCKED
 from scripts.gitlab_lab import STATE
-from scripts.gitlab_versions import PILOT_SERIES, ce_image, release, runner_image
+from scripts.gitlab_versions import PILOT_SERIES, GitLabRelease, ce_image, release, runner_image
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
+    from typing import Any
 
     from quality_graph_core.result import JsonValue
 
@@ -153,7 +154,7 @@ QUALITY_FAILURE_SCRIPT = (
 CANCEL_SCRIPT = "import time\n\ntime.sleep(600)\n"
 
 
-def expected_images(pinned: Any) -> dict[str, str]:
+def expected_images(pinned: GitLabRelease) -> dict[str, str]:
     """
     Name the immutable images one recorded pair should have been started from.
 
@@ -172,6 +173,16 @@ def expected_images(pinned: Any) -> dict[str, str]:
 
 class PilotError(RuntimeError):
     """Explain a pilot step that cannot be completed without inventing something."""
+
+
+class LintRefusedError(PilotError):
+    """
+    Report a merged configuration the instance itself declined to run.
+
+    A separate type exists because this refusal is not local to one scenario: the generated
+    configuration is the same for every scenario and for the push flow, so the instance has
+    declined the pilot's own output rather than failing one execution.
+    """
 
 
 class Redactor:
@@ -195,10 +206,10 @@ class Redactor:
             self.registered.append(value)
         return REDACTION
 
-    def payload(self, value: Any) -> Any:
+    def payload(self, value: object) -> JsonValue:
         """Return one JSON-ish value with every credential removed."""
         if isinstance(value, dict):
-            sanitized: dict[str, Any] = {}
+            sanitized: dict[str, JsonValue] = {}
             for key, item in value.items():
                 if _is_secret_key(str(key)):
                     sanitized[_name(key)] = REDACTION
@@ -225,6 +236,14 @@ class Redactor:
 
 REDACTION = "[redacted]"
 _SECRET_WORDS = ("token", "secret", "password", "passwd", "credential", "apikey", "api_key")
+# A field *name* only has to be able to carry a credential for its value to be withheld. The
+# names below are matched on the assumption that anything else sharing the word is a
+# description of a credential, never a credential, which is the one case where keeping the
+# name preserves a property the evidence has to report.
+_CREDENTIAL_WORDS = ("credential", "apikey", "api_key")
+# A derived assertion about a credential is a fact about its absence, and an absence cannot
+# hold a secret, so these names keep their values.
+_ABSENCE_MARKERS = ("absent", "present", "registered", "count", "count")
 _REDACTED_KEYS = frozenset(
     {
         "token",
@@ -252,9 +271,22 @@ _TRACEBACK = re.compile(r"(?s)Traceback \(most recent call last\).*?(\n\W.*)*")
 
 
 def _is_secret_key(key: str) -> bool:
-    """Report whether one response field can carry a credential or a repository script."""
+    """
+    Report whether one response field can carry a credential or a repository script.
+
+    A name that merely *talks* about a credential is the exception: ``write_credential_absent``
+    is a boolean the pilot derives and a reviewer must be able to read, and replacing its value
+    would turn a proven property into an unexplained one. Only the words that name the secret
+    itself keep a field wholly withheld.
+    """
     lowered = key.lower()
-    return lowered in _REDACTED_KEYS or any(word in lowered for word in _SECRET_WORDS)
+    if lowered in _REDACTED_KEYS:
+        return True
+    if any(word in lowered for word in _CREDENTIAL_WORDS) and not any(
+        word in lowered for word in _ABSENCE_MARKERS
+    ):
+        return False
+    return any(word in lowered for word in _SECRET_WORDS)
 
 
 def _name(key: object) -> str:
@@ -356,10 +388,21 @@ def lint_target(files: Mapping[str, str]) -> str:
 
 
 def pilot_job(files: Mapping[str, str], flow: str = "mr") -> str:
-    """Name the check job the generated include must contribute for one flow."""
-    workflow = yaml.safe_load(files.get(".qg/gitlab-ci.yml", ""))
+    """
+    Name the check job the generated include must contribute for one flow.
+
+    The include is written as an explicit YAML document, so it is read with ``safe_load_all``
+    and the mapping documents are merged. Reading it with ``safe_load`` would return the
+    document node rather than the jobs and would report a job the include really does
+    contribute as missing, which is the difference between a pilot that starts and one that
+    stops here.
+    """
+    workflow: dict[str, Any] = {}
+    for document in yaml.safe_load_all(files.get(".qg/gitlab-ci.yml", "")):
+        if isinstance(document, dict):
+            workflow.update(cast("dict[str, Any]", document))
     name = f"qg:{flow}:verify"
-    if not isinstance(workflow, dict) or name not in workflow:
+    if name not in workflow:
         message = f"the generated include contributes no {name} job"
         raise PilotError(message)
     return name
@@ -375,6 +418,9 @@ class Scenario:
     junit: bool = False
     retry: bool = False
     cancel: bool = False
+    running: str = "running"
+    pipeline: int = 0
+    job: str = ""
 
 
 SCENARIOS: tuple[Scenario, ...] = (
@@ -450,7 +496,7 @@ class PilotClient:
         data: Mapping[str, Any] | None = None,
         *,
         expected: tuple[int, ...] = (200, 201, 202, 204),
-    ) -> Any:
+    ) -> JsonValue:
         """
         Perform one authenticated call and return its sanitized payload.
 
@@ -471,7 +517,7 @@ class PilotClient:
             return None
         return self.redactor.payload(response.json())
 
-    def get(self, path: str, **arguments: Any) -> Any:
+    def get(self, path: str, **arguments: object) -> JsonValue:
         """Perform one authenticated read."""
         return self.request("GET", path, **arguments)
 
@@ -516,7 +562,7 @@ class PilotClient:
         version = self.instance_version().get("version")
         return version if isinstance(version, str) else "unknown"
 
-    def require_pilot_pair(self, pinned: Any) -> dict[str, Any]:
+    def require_pilot_pair(self, pinned: GitLabRelease) -> dict[str, JsonValue]:
         """
         Refuse to record evidence from a GitLab that is not the pinned pilot pair.
 
@@ -807,7 +853,7 @@ class PilotClient:
         return True
 
 
-def _identity(value: Any, label: str) -> int:
+def _identity(value: object, label: str) -> int:
     """Require an identity the instance actually generated."""
     number = value.get("id") if isinstance(value, dict) else None
     if not isinstance(number, int) or isinstance(number, bool):
@@ -865,22 +911,24 @@ def _attempt_ids(jobs: list[dict[str, Any]], name: str) -> list[int]:
 def observe_execution(
     client: PilotClient,
     project: int,
-    pipeline: int,
-    job_name: str,
     *,
     timeout: float,
-    retry: bool,
-    cancel: bool,
-    running: str = "running",
+    plan: Scenario,
 ) -> dict[str, Any]:
     """
     Follow one real pipeline to the outcome the scenario asked for.
+
+    The pipeline identity, the job name, the retry flag, the cancellation flag and the status
+    that means a job is executing all travel together in the scenario they belong to, so the
+    observation cannot be asked to do something the recorded run never requested.
 
     A cancellation is issued from outside, because the pilot qualifies GitLab's native
     cancel path rather than a script exiting with a chosen status. A retry is likewise a
     native retry of the *same* job, so the evidence shows a new job identity inside the same
     pipeline, which is the property the runtime's per-job acknowledgement depends upon.
     """
+    pipeline, job_name = plan.pipeline, plan.job
+    cancel, retry, running = plan.cancel, plan.retry, plan.running
     if client.waiting_for_runner(project, pipeline, min(timeout, 300.0)):
         message = (
             f"pipeline {pipeline} scheduled no job; the {RUNNER_TAG!r} runner did not pick it up"
@@ -941,9 +989,7 @@ def observe_execution(
         },
         "attempts": attempts,
         "retry": (
-            None
-            if retried is None
-            else {"id": retried.get("id"), "status": retried.get("status")}
+            None if retried is None else {"id": retried.get("id"), "status": retried.get("status")}
         ),
         "trace": trace_summary(trace),
         "artifact": artifact,
@@ -965,18 +1011,23 @@ def _runner_description(job: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def execution_evidence(job: dict[str, Any], expected: dict[str, Any]) -> dict[str, Any]:
+def execution_evidence(job: dict[str, Any], observation: dict[str, Any]) -> dict[str, Any]:
     """
     Decide what one real execution proves, from the trace and artifact it left behind.
 
     These are the assertions that make an execution-only pass mean something on the pilot
     pair: the runtime was installed from the offline index at the pinned version, the
     publication write credential was absent, the native job status and the admitted result
-    agree, and a declared report adapter's finding survived into that result.
+    agree, and a declared report adapter's finding survived into that result. The trace and
+    the artifact are read off the observation, because that is where the summary lives: the
+    job record alone carries neither, and asking the job for them would silently report every
+    one of these properties as unproven.
     """
-    tail = "\n".join(expected_trace_lines(job))
-    artifact = expected.get("artifact") if isinstance(expected.get("artifact"), dict) else {}
-    result = artifact.get("result") if isinstance(artifact, dict) else None
+    trace = observation.get("trace") if isinstance(observation.get("trace"), dict) else {}
+    tail = "\n".join(str(line) for line in trace.get("tail", []) or [])
+    artifact = observation.get("artifact")
+    artifact = artifact if isinstance(artifact, dict) else {}
+    result = artifact.get("result")
     result = result if isinstance(result, dict) else {}
     return {
         "native_status": job.get("status"),
@@ -1022,7 +1073,7 @@ def scenario_result(
     }
 
 
-def publisher_preflight(pinned: Any) -> dict[str, Any]:
+def publisher_preflight(pinned: GitLabRelease) -> dict[str, JsonValue]:
     """
     Record the trusted-publication verdict as refused, with the reason that produced it.
 
@@ -1094,7 +1145,7 @@ def run(arguments: argparse.Namespace) -> dict[str, Any]:
             document["scenarios"].extend(results)
             if fatal is None:
                 document["push_pipeline"] = _run_push_pipeline(
-                    client, project, arguments, redactor
+                    client, project, redactor, timeout=arguments.timeout
                 )
             else:
                 document["failure"] = fatal
@@ -1149,13 +1200,21 @@ def _run_scenarios(
 
     A scenario that cannot be driven at all is recorded against its own name and the run
     continues, so the evidence says which of the three the instance refused rather than
-    stopping at the first. A credential the instance rejected is different: nothing further
-    can be observed, so that one is returned as fatal instead of repeated three times.
+    stopping at the first. Two refusals are different, and both stop the run:
+
+    * a credential the instance rejected, because nothing further can be observed;
+    * a CI Lint refusal, because the *same* generated configuration is what every remaining
+      scenario and the push flow would submit, so a rejected configuration is a verdict about
+      the pilot, not about one scenario. Continuing would spend three more pipelines and then
+      report executions that the instance had already declined to run.
     """
     results: list[dict[str, Any]] = []
     for scenario in SCENARIOS:
         try:
             results.append(_run_scenario(client, project, scenario, arguments))
+        except LintRefusedError as error:
+            results.append(_failed_scenario(scenario, redactor, error))
+            return results, _failure(redactor, error)
         except httpx.HTTPStatusError as error:
             if error.response.status_code not in {401, 403}:
                 results.append(_failed_scenario(scenario, redactor, error))
@@ -1185,7 +1244,7 @@ def _failure(redactor: Redactor, error: Exception) -> dict[str, str]:
 def _run_scenario(
     client: PilotClient, project: int, scenario: Scenario, arguments: argparse.Namespace
 ) -> dict[str, Any]:
-    """Drive one scenario: generate, lint, open a merge request, watch the real jobs."""
+    """Drive one scenario: generate, commit, open a merge request, gate on CI Lint, observe."""
     source = declaration(scenario.script, junit=scenario.junit)
     files = generated_files(source)
     job_name = pilot_job(files)
@@ -1198,10 +1257,6 @@ def _run_scenario(
         f"pilot scenario {scenario.name}",
     )
     merge_request = client.merge_request(project, branch, f"Quality Graph pilot {scenario.name}")
-    lint = client.lint(project, lint_target(files))
-    if lint["status"] != "valid":
-        message = f"CI Lint refused the merged configuration: {lint['errors']}"
-        raise PilotError(message)
     head = _watch(
         lambda: _head_pipeline(client, project, merge_request, sha),
         lambda item: item is not None,
@@ -1209,15 +1264,24 @@ def _run_scenario(
         f"merge request {merge_request} never carried commit {sha[:8]}",
     )
     pipeline = int(str(head["id"]))
+    # CI Lint is the gate between "the instance accepted the commit" and "the instance will
+    # run this graph", so it is asked after the merge request exists but before anything is
+    # waited for, retried or cancelled. A refused configuration therefore cannot leave a
+    # pipeline claim, a retry claim or a cancellation claim behind it.
+    lint = client.lint(project, lint_target(files))
+    if lint["status"] != "valid":
+        message = f"CI Lint refused the merged configuration: {lint['errors']}"
+        raise LintRefusedError(message)
     observation = observe_execution(
         client,
         project,
-        pipeline,
-        job_name,
         timeout=arguments.timeout,
-        retry=scenario.retry,
-        cancel=scenario.cancel,
-        running=arguments.running_status,
+        plan=replace(
+            scenario,
+            running=arguments.running_status,
+            pipeline=pipeline,
+            job=job_name,
+        ),
     )
     result = scenario_result(scenario.name, scenario.expected, observation)
     result["merge_request"] = merge_request
@@ -1228,7 +1292,7 @@ def _run_scenario(
 
 
 def _run_push_pipeline(
-    client: PilotClient, project: int, arguments: argparse.Namespace, redactor: Redactor
+    client: PilotClient, project: int, redactor: Redactor, *, timeout: float
 ) -> dict[str, Any]:
     """
     Prove the branch flow starts from an ordinary push, not only from a merge request.
@@ -1248,10 +1312,10 @@ def _run_push_pipeline(
                 (item for item in client.branch_pipelines(project) if item.get("sha")), None
             ),
             lambda item: item is not None,
-            min(120.0, 60.0),
+            min(120.0, timeout),
             "no branch pipeline appeared for the push flow",
         )
-        pipeline = client.wait_pipeline(project, int(str(created["id"])), timeout=180.0)
+        pipeline = client.wait_pipeline(project, int(str(created["id"])), timeout=timeout)
         jobs = client.jobs(project, int(str(created["id"])))
         job = _job_named(jobs, "qg:push:verify")
         return {
