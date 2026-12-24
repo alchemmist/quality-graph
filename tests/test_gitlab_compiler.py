@@ -69,6 +69,26 @@ def test_gitlab_digest_changes_with_command_and_policy() -> None:
     )
 
 
+def test_gitlab_digest_ignores_empty_node_extensions() -> None:
+    """Declarations without after-script or artifacts keep their pre-existing digest."""
+    graph = Graph.from_yaml(starter("main"))
+    separately_extended = replace(
+        graph,
+        nodes=(replace(graph.nodes[0], after_script=(), artifact_paths=()),),
+    )
+    assert graph_digest(separately_extended) == graph_digest(graph)
+    extended = replace(
+        graph,
+        nodes=(replace(graph.nodes[0], after_script=("make clean",)),),
+    )
+    assert graph_digest(extended) != graph_digest(graph)
+    documented = replace(
+        graph,
+        nodes=(replace(graph.nodes[0], artifact_paths=("reports/junit.xml",)),),
+    )
+    assert graph_digest(documented) != graph_digest(graph)
+
+
 def test_gitlab_execution_jobs_render_cleanup_and_report_artifacts() -> None:
     source = yaml.safe_load(starter("main"))
     source["nodes"]["quality"].update(
