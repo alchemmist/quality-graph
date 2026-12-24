@@ -118,43 +118,6 @@ def test_gitlab_response_size_limit_is_a_typed_error(
         api.download("/projects/1/jobs/3/artifacts")
 
 
-def test_artifact_file_path_addresses_one_exact_job_file() -> None:
-    assert (
-        HttpGitLab.artifact_file_path(10, 50, ".qg/results/mr/quality.json")
-        == "/projects/10/jobs/50/artifacts/.qg/results/mr/quality.json"
-    )
-    assert (
-        HttpGitLab.artifact_file_path(10, 50, "report/data/file name.json")
-        == "/projects/10/jobs/50/artifacts/report/data/file%20name.json"
-    )
-
-
-@pytest.mark.parametrize(
-    "path",
-    ["/absolute.json", "../escape.json", "a/../../b.json", "back\\slash.json", "", "."],
-)
-def test_artifact_file_path_rejects_traversal(path: str) -> None:
-    with pytest.raises(ValueError, match="relative without traversal"):
-        HttpGitLab.artifact_file_path(10, 50, path)
-
-
-def test_single_artifact_file_download_keeps_the_exact_job_address() -> None:
-    requests: list[httpx.Request] = []
-
-    def respond(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return httpx.Response(200, content=b"{}")
-
-    with HttpGitLab(
-        "https://gitlab.example.test", "test-token", transport=httpx.MockTransport(respond)
-    ) as api:
-        assert api.download(api.artifact_file_path(1, 3, ".qg/results/mr/quality.json")) == b"{}"
-    assert requests[0].url.path == (
-        "/api/v4/projects/1/jobs/3/artifacts/.qg/results/mr/quality.json"
-    )
-    assert requests[0].headers["PRIVATE-TOKEN"] == "test-token"
-
-
 @pytest.mark.parametrize(
     "path",
     ["https://other.example.test", "//other.example.test/path", "/../outside", "/%2e%2e/outside"],

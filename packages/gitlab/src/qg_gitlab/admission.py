@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
-from qg_gitlab.api import GitLabError, HttpGitLab, ResponseTooLargeError, integer, object_value
+from qg_gitlab.api import GitLabError, HttpGitLab, integer, object_value
 from qg_gitlab.compiler import admission_job_name, graph_digest, job_name
 from quality_graph_core.result import FailureKind, GitLabProvenance, Result, ResultStatus
 
@@ -171,18 +171,6 @@ def _bootstrap(expected: Expectation, jobs: tuple[dict[str, JsonValue], ...]) ->
     )
 
 
-def _declared_result(api: HttpGitLab, expected: Expectation, job: int, path: str) -> Result:
-    """Read one exact result, separating evidence from an oversized report archive."""
-    try:
-        return archive_result(
-            api.download(f"/projects/{expected.project_id}/jobs/{job}/artifacts"), path
-        )
-    except ResponseTooLargeError:
-        return Result.from_json(
-            api.download(api.artifact_file_path(expected.project_id, job, path))
-        )
-
-
 def _admit_job(
     api: HttpGitLab, expected: Expectation, node: Node, job: Mapping[str, JsonValue]
 ) -> NodeEvidence:
@@ -216,7 +204,9 @@ def _admit_job(
         message = "GitLab job is not a recognized terminal execution"
         raise ValueError(message)
     path = f".qg/results/{expected.flow_id}/{node.id}.json"
-    result = _declared_result(api, expected, identity, path)
+    result = archive_result(
+        api.download(f"/projects/{expected.project_id}/jobs/{identity}/artifacts"), path
+    )
     provenance = GitLabProvenance(
         api.server_url,
         expected.project_id,
