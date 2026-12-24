@@ -63,16 +63,17 @@ from scripts.gitlab_capability import BLOCKED
 from scripts.gitlab_lab import STATE
 from scripts.gitlab_versions import PILOT_SERIES, GitLabRelease, ce_image, release, runner_image
 
+from qg_gitlab.compiler import RUNTIME_VERSION, compile_graph
+from quality_graph_core.graph import Graph
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
+    from types import TracebackType
     from typing import Any
 
     from quality_graph_core.result import JsonValue
 
 ROOT = Path(__file__).resolve().parents[1]
-
-from qg_gitlab.compiler import RUNTIME_VERSION, compile_graph  # noqa: E402
-from quality_graph_core.graph import Graph  # noqa: E402
 
 # The laboratory is reachable on host loopback only, on both origins the task pins: the
 # operator addresses it as 127.0.0.1:8929 and its containers address it as gitlab:8929.
@@ -102,7 +103,8 @@ OFFLINE_INDEX = {
 
 # The pilot keeps a hand-maintained root pipeline and contributes jobs-only output, which
 # is the integration shape the research plan asks to qualify on an obsolete CE patch.
-ROOT_PIPELINE = """---
+ROOT_PIPELINE = """
+---
 stages:
   - test
 
@@ -206,7 +208,7 @@ class Redactor:
             self.registered.append(value)
         return REDACTION
 
-    def payload(self, value: object) -> JsonValue:
+    def payload(self, value: JsonValue) -> JsonValue:
         """Return one JSON-ish value with every credential removed."""
         if isinstance(value, dict):
             sanitized: dict[str, JsonValue] = {}
@@ -289,7 +291,7 @@ def _is_secret_key(key: str) -> bool:
     return any(word in lowered for word in _SECRET_WORDS)
 
 
-def _name(key: object) -> str:
+def _name(key: str) -> str:
     """
     Keep a redacted field's identity without ever carrying its value.
 
@@ -300,7 +302,7 @@ def _name(key: object) -> str:
     return f"{key}{REDACTION}"
 
 
-def trace_summary(trace: str) -> dict[str, object]:
+def trace_summary(trace: str) -> dict[str, JsonValue]:
     """
     Summarize one job trace without turning the evidence file into a log bundle.
 
@@ -464,7 +466,12 @@ class PilotClient:
         """Return the transport owned by this pilot run."""
         return self
 
-    def __exit__(self, *_exception: object) -> None:
+    def __exit__(
+        self,
+        _exc_type: type[BaseException] | None,
+        _exc_value: BaseException | None,
+        _traceback: TracebackType | None,
+    ) -> None:
         """Close the transport and forget the credential."""
         self.client.close()
         self._token = None
@@ -517,9 +524,9 @@ class PilotClient:
             return None
         return self.redactor.payload(response.json())
 
-    def get(self, path: str, **arguments: object) -> JsonValue:
+    def get(self, path: str) -> JsonValue:
         """Perform one authenticated read."""
-        return self.request("GET", path, **arguments)
+        return self.request("GET", path)
 
     def wait_pipeline(self, project: int, pipeline: int, timeout: float) -> dict[str, Any]:
         """
@@ -853,7 +860,7 @@ class PilotClient:
         return True
 
 
-def _identity(value: object, label: str) -> int:
+def _identity(value: JsonValue, label: str) -> int:
     """Require an identity the instance actually generated."""
     number = value.get("id") if isinstance(value, dict) else None
     if not isinstance(number, int) or isinstance(number, bool):
@@ -1359,7 +1366,7 @@ def verdict(document: dict[str, Any]) -> str:
     return "passed"
 
 
-def _scenario_passed(item: object) -> bool:
+def _scenario_passed(item: JsonValue) -> bool:
     """Require a scenario to have passed, and a retry scenario to have retried."""
     if not isinstance(item, dict) or item.get("passed") is not True:
         return False
