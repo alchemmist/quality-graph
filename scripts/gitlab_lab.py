@@ -765,11 +765,50 @@ def seed_runtime(client: LabClient, consumer: int, publisher: int) -> int:
         },
         protected=True,
     )
-    client.request(
-        "PUT", "/application/settings", {"allow_local_requests_from_web_hooks_and_services": True}
-    )
+    _allow_internal_webhook_target(client)
     client.webhook(consumer, publisher)
     return bot
+
+
+def _allow_internal_webhook_target(client: LabClient) -> None:
+    """
+    Allow only the internal GitLab origin as an outbound webhook destination.
+
+    The consumer webhook targets ``http://gitlab:8929``, which GitLab classifies as a
+    local network address. Enabling ``allow_local_requests_from_web_hooks_and_services``
+    would open every project's hooks and services to the whole local network, so instead
+    the laboratory relies on GitLab's supported outbound-local-request allowlist
+    (``outbound_local_requests_whitelist``): the internal hostname is added to whatever
+    entries the instance already records, nothing is removed, and the write is confirmed
+    by reading the setting back. A pinned release that does not expose the allowlist, or
+    a readback that does not carry the hostname, raises here, before any webhook is
+    created, rather than leaving a hook that the instance will silently refuse.
+    """
+    host = httpx.URL(INTERNAL_SERVER).host
+    settings = client.request("GET", "/application/settings")
+    existing = (
+        settings.get("outbound_local_requests_whitelist") if isinstance(settings, dict) else None
+    )
+    if not isinstance(existing, list):
+        message = (
+            "the pinned GitLab does not expose outbound_local_requests_whitelist; "
+            "refusing to seed the webhook"
+        )
+        raise TypeError(message)
+    preserved = [entry for entry in existing if isinstance(entry, str)]
+    if host not in preserved:
+        client.request(
+            "PUT",
+            "/application/settings",
+            {"outbound_local_requests_whitelist": [*preserved, host]},
+        )
+    confirmed = client.request("GET", "/application/settings")
+    readback = (
+        confirmed.get("outbound_local_requests_whitelist") if isinstance(confirmed, dict) else None
+    )
+    if not isinstance(readback, list) or host not in readback:
+        message = "GitLab did not confirm the internal webhook destination allowlist"
+        raise RuntimeError(message)
 
 
 def probe(project: str | None = None) -> dict[str, object]:
