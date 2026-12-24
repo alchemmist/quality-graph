@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 import yaml
 
+from qg_gitlab import api as gitlab_api
 from qg_gitlab.api import HttpGitLab
 from qg_gitlab.compiler import graph_digest, starter
 from qg_gitlab.publication import publish_merge_request
@@ -100,6 +101,16 @@ def scenario(
     }
 
 
+def report_archive(result: Result, *, count: int = 1, size: int = 0) -> str:
+    """Bundle one exact result with a multi-file human-facing report archive."""
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w") as output:
+        output.writestr(RESULT_PATH, result.to_json())
+        for index in range(count):
+            output.writestr(f"playwright-report/data/report-{index}.bin", b"r" * size)
+    return base64.b64encode(payload.getvalue()).decode()
+
+
 def publish(fake: FakeGitLabScenario) -> str:
     with HttpGitLab(fake.base_url, "publisher-token") as api:
         outcome = publish_merge_request(api, 1, 4)
@@ -183,3 +194,30 @@ def test_gitlab_running_job_does_not_publish_its_previous_artifact(
 ) -> None:
     fake_gitlab.reset(scenario(fake_gitlab, [result_for(fake_gitlab, 89)], "running"))
     assert publish(fake_gitlab) == "pending"
+
+
+def test_gitlab_publishes_reports_with_more_than_one_hundred_files(
+    fake_gitlab: FakeGitLabScenario,
+) -> None:
+    value = scenario(fake_gitlab, [])
+    value["artifacts"] = {"1:90": report_archive(result_for(fake_gitlab), count=500, size=64)}
+    fake_gitlab.reset(value)
+    assert publish(fake_gitlab) == "success"
+
+
+def test_gitlab_oversized_archive_admits_the_exact_single_file(
+    fake_gitlab: FakeGitLabScenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gitlab_api, "MAX_RESPONSE_BYTES", 8_000)
+    value = scenario(fake_gitlab, [])
+    value["artifacts"] = {"1:90": report_archive(result_for(fake_gitlab), size=65_536)}
+    fake_gitlab.reset(value)
+    assert publish(fake_gitlab) == "success"
+    paths = [
+        str(request["path"])
+        for request in fake_gitlab.snapshot()["requests"]
+        if isinstance(request, dict)
+    ]
+    single = "/api/v4/projects/1/jobs/90/artifacts/.qg/results/mr/quality.json"
+    assert single in paths
+    assert paths.index(single) > paths.index("/api/v4/projects/1/jobs/90/artifacts")

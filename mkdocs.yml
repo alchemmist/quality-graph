@@ -21,6 +21,7 @@ nav:
       - Migration: migration.md
   - Reference:
       - GitLab: gitlab.md
+      - GitLab evidence admission: gitlab-evidence.md
       - Configuration: configuration.md
       - Operations and flows: flows.md
       - Release flow contracts: release-flows.md

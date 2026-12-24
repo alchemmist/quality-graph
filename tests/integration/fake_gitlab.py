@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import base64
 import copy
+import io
 import json
 import os
 import threading
 import urllib.parse
+import zipfile
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -65,8 +67,8 @@ class FakeGitLabState:
         project = pieces[0]
         if len(pieces) == 4 and pieces[1] == "pipelines" and pieces[3] == "jobs":
             return self._jobs(project, pieces[2], query)
-        if len(pieces) == 4 and pieces[1] == "jobs" and pieces[3] == "artifacts":
-            return self._artifact(project, pieces[2])
+        if len(pieces) >= 4 and pieces[1] == "jobs" and pieces[3] == "artifacts":
+            return self._artifact(project, pieces[2], pieces[4:])
         if len(pieces) >= 3 and pieces[1] == "merge_requests":
             return self._merge_request(method, pieces, query, data)
         if len(pieces) == 2 and pieces[1] == "labels":
@@ -120,12 +122,20 @@ class FakeGitLabState:
             ]
         return 200, self._page(jobs, query)
 
-    def _artifact(self, project: str, job: str) -> tuple[int, JsonValue | bytes]:
+    def _artifact(self, project: str, job: str, parts: list[str]) -> tuple[int, JsonValue | bytes]:
         archives = self.values.get("artifacts", {})
         payload = archives.get(f"{project}:{job}") if isinstance(archives, dict) else None
-        if isinstance(payload, str):
-            return 200, base64.b64decode(payload)
-        return 404, {"message": "artifact missing"}
+        if not isinstance(payload, str):
+            return 404, {"message": "artifact missing"}
+        archive = base64.b64decode(payload)
+        if not parts:
+            return 200, archive
+        path = "/".join(urllib.parse.unquote(part) for part in parts)
+        try:
+            with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
+                return 200, bundle.read(path)
+        except (KeyError, ValueError, zipfile.BadZipFile):
+            return 404, {"message": "artifact file missing"}
 
     def _merge_request(
         self, method: str, pieces: list[str], query: dict[str, list[str]], data: JsonValue

@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from qg_gitlab import admission
+from qg_gitlab import api as gitlab_api
 from qg_gitlab.admission import Expectation, admit, archive_result
 from qg_gitlab.api import HttpGitLab
 from qg_gitlab.compiler import graph_digest, starter
@@ -16,11 +17,15 @@ from quality_graph_core.graph import Graph
 from quality_graph_core.result import FailureKind, GitLabProvenance, Result, ResultStatus
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from quality_graph_core.result import JsonValue
 
 SERVER = "https://gitlab.example.test"
 HEAD = "a" * 40
 PATH = ".qg/results/mr/quality.json"
+ARCHIVE_ENDPOINT = "/api/v4/projects/10/jobs/50/artifacts"
+RESULT_ENDPOINT = f"{ARCHIVE_ENDPOINT}/{PATH}"
 
 
 def expected() -> Expectation:
@@ -271,3 +276,163 @@ def test_archive_limits_accept_the_exact_boundary(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(admission, "MAX_ARCHIVE_FILES", 1)
     monkeypatch.setattr(admission, "MAX_EXPANDED_BYTES", len(original.to_json().encode()))
     assert archive_result(archive(original), PATH) == original
+
+
+def bundled(entries: Sequence[tuple[str, bytes]]) -> bytes:
+    """Build one archive from ordered exact entries."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as output:
+        for name, content in entries:
+            output.writestr(name, content)
+    return buffer.getvalue()
+
+
+def report_archive(value: Result, *, count: int = 1, size: int = 0) -> bytes:
+    """Bundle one exact result with a multi-file human-facing report."""
+    return bundled(
+        [(PATH, value.to_json().encode())]
+        + [(f"playwright-report/data/report-{index}.bin", b"r" * size) for index in range(count)]
+    )
+
+
+def routed(
+    jobs: list[JsonValue],
+    archive_response: httpx.Response,
+    result_response: httpx.Response,
+) -> tuple[admission.NodeEvidence, list[str]]:
+    """Admit one node through explicit per-endpoint artifact responses."""
+    paths: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path.endswith("/jobs"):
+            return httpx.Response(200, json=jobs)
+        if request.url.path == ARCHIVE_ENDPOINT:
+            return archive_response
+        if request.url.path == RESULT_ENDPOINT:
+            return result_response
+        return httpx.Response(404)
+
+    with HttpGitLab(SERVER, "fake-token", transport=httpx.MockTransport(respond)) as api:
+        return admit(api, expected())["quality"], paths
+
+
+def test_playwright_reports_with_more_than_one_hundred_files_are_admitted() -> None:
+    value = result()
+    admitted = evaluate([job()], report_archive(value, count=500, size=64))
+    assert admitted.status is ResultStatus.PASSED
+    assert admitted.result == value
+
+
+def test_archive_admits_exactly_ten_thousand_entries_and_no_more() -> None:
+    value = result()
+    assert archive_result(report_archive(value, count=admission.MAX_ARCHIVE_FILES - 1), PATH) == (
+        value
+    )
+    with pytest.raises(ValueError, match="too many"):
+        archive_result(report_archive(value, count=admission.MAX_ARCHIVE_FILES), PATH)
+
+
+def test_report_entries_do_not_consume_the_result_expansion_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    value = result()
+    monkeypatch.setattr(admission, "MAX_EXPANDED_BYTES", len(value.to_json().encode()))
+    assert archive_result(report_archive(value, count=3, size=100_000), PATH) == value
+
+
+def test_duplicate_result_validation_is_preserved() -> None:
+    value = result()
+    with pytest.warns(UserWarning, match="Duplicate name"):
+        identical = bundled([(PATH, value.to_json().encode()), (PATH, value.to_json().encode())])
+    assert archive_result(identical, PATH) == value
+    with pytest.warns(UserWarning, match="Duplicate name"):
+        conflicting = bundled(
+            [
+                (PATH, value.to_json().encode()),
+                (PATH, replace(value, title="Other").to_json().encode()),
+            ]
+        )
+    with pytest.raises(ValueError, match="conflicting duplicate"):
+        archive_result(conflicting, PATH)
+
+
+def test_oversized_archive_separates_evidence_from_large_reports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    value = result()
+    monkeypatch.setattr(gitlab_api, "MAX_RESPONSE_BYTES", 2_000)
+    evidence, paths = routed(
+        [job()],
+        httpx.Response(200, content=report_archive(value, size=8_192)),
+        httpx.Response(200, content=value.to_json().encode()),
+    )
+    assert evidence.status is ResultStatus.PASSED
+    assert evidence.result == value
+    assert paths[-2:] == [ARCHIVE_ENDPOINT, RESULT_ENDPOINT]
+
+
+def test_missing_single_file_after_oversized_archive_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gitlab_api, "MAX_RESPONSE_BYTES", 2_000)
+    evidence, _paths = routed(
+        [job()],
+        httpx.Response(200, content=report_archive(result(), size=8_192)),
+        httpx.Response(404),
+    )
+    assert evidence.status is ResultStatus.FAILED
+    assert evidence.result is None
+
+
+def test_oversized_single_file_result_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gitlab_api, "MAX_RESPONSE_BYTES", 2_000)
+    evidence, _paths = routed(
+        [job()],
+        httpx.Response(200, content=report_archive(result(), size=8_192)),
+        httpx.Response(200, content=b"x" * 4_096),
+    )
+    assert evidence.status is ResultStatus.FAILED
+    assert evidence.result is None
+
+
+def test_single_file_result_keeps_exact_provenance_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provenance = result().provenance
+    assert isinstance(provenance, GitLabProvenance)
+    foreign = replace(result(), provenance=replace(provenance, job_id=51))
+    monkeypatch.setattr(gitlab_api, "MAX_RESPONSE_BYTES", 2_000)
+    evidence, _paths = routed(
+        [job()],
+        httpx.Response(200, content=report_archive(result(), size=8_192)),
+        httpx.Response(200, content=foreign.to_json().encode()),
+    )
+    assert evidence.status is ResultStatus.FAILED
+    assert evidence.result is None
+
+
+def test_archive_validation_failures_never_use_single_files() -> None:
+    value = result()
+    with pytest.warns(UserWarning, match="Duplicate name"):
+        conflicting = bundled(
+            [
+                (PATH, value.to_json().encode()),
+                (PATH, replace(value, title="Other").to_json().encode()),
+            ]
+        )
+    payloads = (
+        bundled([("playwright-report/index.html", b"<html></html>")]),
+        bundled([(PATH, value.to_json().encode()), ("../escape.json", b"{}")]),
+        b"not a ZIP archive",
+        conflicting,
+    )
+    for payload in payloads:
+        evidence, paths = routed(
+            [job()],
+            httpx.Response(200, content=payload),
+            httpx.Response(200, content=value.to_json().encode()),
+        )
+        assert evidence.status is ResultStatus.FAILED
+        assert evidence.result is None
+        assert RESULT_ENDPOINT not in paths
