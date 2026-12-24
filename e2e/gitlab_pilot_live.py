@@ -243,7 +243,7 @@ _SECRET_WORDS = ("token", "secret", "password", "passwd", "credential", "apikey"
 _CREDENTIAL_WORDS = ("credential", "apikey", "api_key")
 # A derived assertion about a credential is a fact about its absence, and an absence cannot
 # hold a secret, so these names keep their values.
-_ABSENCE_MARKERS = ("absent", "present", "registered", "count", "count")
+_ABSENCE_MARKERS = ("absent", "present", "registered", "count")
 _REDACTED_KEYS = frozenset(
     {
         "token",
@@ -282,10 +282,10 @@ def _is_secret_key(key: str) -> bool:
     lowered = key.lower()
     if lowered in _REDACTED_KEYS:
         return True
-    if any(word in lowered for word in _CREDENTIAL_WORDS) and not any(
-        word in lowered for word in _ABSENCE_MARKERS
-    ):
-        return False
+    if any(word in lowered for word in _CREDENTIAL_WORDS):
+        # Checked before the generic pass, because an absence marker in the same name is
+        # what turns a credential field into a derived fact about one.
+        return not any(word in lowered for word in _ABSENCE_MARKERS)
     return any(word in lowered for word in _SECRET_WORDS)
 
 
@@ -1304,12 +1304,20 @@ def _run_push_pipeline(
         files = generated_files(declaration(SUCCESS_SCRIPT))
         branch = f"qg-pilot-push-{secrets.token_hex(3)}"
         client.branch(project, branch, "main")
-        client.commit(
+        # Every scenario branch also carries a push pipeline, because the root file authorizes
+        # ordinary branch pipelines; the new commit's identity is the only selector that can
+        # tell this run's push pipeline from any of those.
+        sha = client.commit(
             project, branch, {"qg.yaml": declaration(SUCCESS_SCRIPT), **files}, "pilot push flow"
         )
         created = _watch(
             lambda: next(
-                (item for item in client.branch_pipelines(project) if item.get("sha")), None
+                (
+                    item
+                    for item in client.branch_pipelines(project)
+                    if item.get("sha") == sha
+                ),
+                None
             ),
             lambda item: item is not None,
             min(120.0, timeout),
