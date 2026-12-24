@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from pathlib import PurePosixPath
+    from pathlib import Path, PurePosixPath
 
     from quality_graph_core.graph import Graph
 
@@ -94,4 +94,20 @@ class ProviderInitializer(Protocol):
 
     def starter_configuration(self, default_branch: str, preset: str) -> str:
         """Return a declaration that can be validated before writing."""
+        ...
+
+
+@runtime_checkable
+class RootMergeValidator(Protocol):
+    """
+    Optionally vet hand-owned root configuration against generated output.
+
+    Providers that generate files expecting a user-owned root configuration
+    (for example a GitLab include-mode include) implement this hook so the CLI
+    can surface silent-override hazards without any provider knowledge of its
+    own. Implementations must never mutate the repository.
+    """
+
+    def merge_problems(self, root: Path, generated: GeneratedProject) -> tuple[str, ...]:
+        """Return deterministic problems for hand-owned files near generated ones."""
         ...

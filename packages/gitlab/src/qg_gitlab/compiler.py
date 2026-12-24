@@ -7,7 +7,7 @@ import json
 import re
 from dataclasses import asdict
 from importlib.metadata import version
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, NamedTuple
 
 import yaml
@@ -546,3 +546,101 @@ def starter(default_branch: str) -> str:
         "nodes": {"quality": {"title": "Quality", "run": "make check"}},
     }
     return yaml.safe_dump(value, sort_keys=False)
+
+
+ROOT_CI_PATH = ".gitlab-ci.yml"
+INCLUDE_CI_PATH = ".qg/gitlab-ci.yml"
+IMPLICIT_STAGES = frozenset({".pre", ".post"})
+ROOT_RESERVED_KEYS = frozenset(
+    {
+        "include",
+        "workflow",
+        "stages",
+        "variables",
+        "default",
+        "image",
+        "services",
+        "before_script",
+        "after_script",
+        "cache",
+        "types",
+        "pages:deploy",
+    }
+)
+
+
+class _UnresolvedTag:
+    """Mark GitLab-only YAML tags whose resolution needs pipeline context."""
+
+
+class _RootDocumentLoader(yaml.SafeLoader):
+    """Load hand-owned root files without rejecting GitLab-only YAML tags."""
+
+
+def _unresolved_tag(loader: object, tag_prefix: str, node: object) -> _UnresolvedTag:
+    """Treat !reference, !merge, !reset, !reuse and friends as opaque values."""
+    del loader, tag_prefix, node
+    return _UnresolvedTag()
+
+
+_RootDocumentLoader.add_multi_constructor("!", _unresolved_tag)
+
+
+def _load_root_document(text: str) -> dict[str, object] | None:
+    """Return the root mapping, or None when the document cannot be inspected."""
+    try:
+        document = yaml.load(text, Loader=_RootDocumentLoader)  # noqa: S506 - trusted local file
+    except yaml.YAMLError:
+        return None
+    return document if isinstance(document, dict) else None
+
+
+def _root_jobs(root_document: dict[str, object]) -> frozenset[str]:
+    """Name the jobs the root file defines, ignoring configuration keywords."""
+    return frozenset(
+        name
+        for name, value in root_document.items()
+        if name not in ROOT_RESERVED_KEYS
+        and name not in IMPLICIT_STAGES
+        and (value is None or isinstance(value, dict))
+    )
+
+
+def root_merge_problems(root: Path, generated: GeneratedProject) -> tuple[str, ...]:
+    """
+    Guard the include-mode merge against silent GitLab job overrides.
+
+    GitLab accepts a root job named like a generated include job and silently
+    uses the root definition; it also fails pipelines whose static ``stages``
+    omit the generated jobs' stage. Both hazards are avoidable locally, so
+    ``qg validate`` reports them without touching the hand-owned file. Root
+    files with unresolvable GitLab tags (``!reference`` and friends) or
+    otherwise unreadable YAML are never rejected here; only exact name
+    collisions and a fully static, provably absent stage are reported.
+    """
+    include = next((item for item in generated.files if str(item.path) == INCLUDE_CI_PATH), None)
+    root_file = root / ROOT_CI_PATH
+    if include is None or not root_file.is_file():
+        return ()
+    root_document = _load_root_document(root_file.read_text())
+    include_document = _load_root_document(include.content)
+    if root_document is None or include_document is None:
+        return ()
+    generated_jobs = {
+        name: value for name, value in include_document.items() if isinstance(value, dict)
+    }
+    problems = [
+        f"root job '{name}' collides with the generated {INCLUDE_CI_PATH} job "
+        f"'{name}' and would silently replace it"
+        for name in sorted(_root_jobs(root_document) & frozenset(generated_jobs))
+    ]
+    stages = root_document.get("stages")
+    if isinstance(stages, list) and all(isinstance(stage, str) for stage in stages):
+        available = frozenset(stages) | IMPLICIT_STAGES
+        problems.extend(
+            f"generated job '{name}' uses stage '{value['stage']}' that the root "
+            f"{ROOT_CI_PATH} stages do not declare"
+            for name, value in sorted(generated_jobs.items())
+            if isinstance(value.get("stage"), str) and value["stage"] not in available
+        )
+    return tuple(problems)
