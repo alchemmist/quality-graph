@@ -22,7 +22,7 @@ import pytest
 import scripts.gitlab_lab as lab
 from scripts.gitlab_capability import BLOCKED, PASS, UNKNOWN_VERDICT
 from scripts.gitlab_markers import probe_bodies, seeded_marker
-from scripts.gitlab_versions import profiles, releases
+from scripts.gitlab_versions import profiles, release, releases
 
 JOB_TOKEN = "gljt-job-token-value"  # noqa: S105
 ADMIN_TOKEN = "admin-bootstrap-token"  # noqa: S105
@@ -318,6 +318,49 @@ def test_a_probe_without_a_job_token_reports_every_read_as_missing(
     assert result["verdict"] == UNKNOWN_VERDICT
 
 
+def seeded_without_publisher_markers(tmp_path: Path, series: str) -> None:
+    """Write exactly the records ``seed`` produces, before any publisher run recorded markers."""
+    marker_keys = ("probe_pipeline", "probe_job", "probe_digest", "probe_flow")
+    lab.write_state(
+        tmp_path / "pin.json",
+        {"series": series, "ce_version": series + ".0", "runner_version": series + ".0"},
+    )
+    lab.write_state(
+        tmp_path / "projects.json",
+        {key: value for key, value in RECORDS.items() if key not in marker_keys},
+    )
+    (tmp_path / "admin-token").write_text(ADMIN_TOKEN)
+    (tmp_path / "probe-token").write_text(JOB_TOKEN)
+
+
+def test_a_probe_after_seeding_without_publisher_markers_stays_conservative(
+    laboratory: Laboratory,
+) -> None:
+    tmp_path, _ = laboratory
+    seeded_without_publisher_markers(tmp_path, "19.4")
+
+    result = lab.probe()
+
+    # Seeding alone cannot know a publisher pipeline's marker seeds, so the merge-request
+    # read stays unconfirmed instead of crashing or passing from a payload nobody wrote.
+    assert verdicts(result)["merge_request_read"] == UNKNOWN_VERDICT
+    assert verdicts(result)["notes_read"] == PASS
+    assert result["verdict"] == UNKNOWN_VERDICT
+
+
+def test_a_documented_denial_passes_without_publisher_marker_state(
+    laboratory: Laboratory,
+) -> None:
+    tmp_path, _ = laboratory
+    Handler.behaviour = "denies"
+    seeded_without_publisher_markers(tmp_path, "18.3")
+
+    result = lab.probe()
+
+    assert result["release"] == "18.3.0+runner-18.3.0"
+    assert result["verdict"] == PASS
+
+
 def test_a_probe_refuses_to_address_an_unseeded_project(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -373,3 +416,27 @@ def test_matrix_names_every_profile_and_says_when_an_operator_digest_is_needed()
     ]
     assert printed.count("operator digest required") == len(unrecorded)
     assert "digests recorded" in printed
+
+
+def test_up_renders_a_first_pin_on_the_port_the_operator_requested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``up --port`` pins the first render, so it must not silently drop the operator's port."""
+    monkeypatch.setattr(lab, "STATE", tmp_path)
+    monkeypatch.setattr(lab, "prepare", lambda: None)
+    started: list[tuple[str, ...]] = []
+    monkeypatch.setattr(lab, "compose", lambda *arguments: started.append(arguments) or b"")
+
+    assert lab.main(["up", "--port", "8969"]) == 0
+
+    recorded = json.loads((tmp_path / "pin.json").read_text())
+    assert recorded["port"] == 8969
+    assert started[0][-1] == "gitlab"
+
+
+def test_every_recorded_pair_derives_its_own_loopback_port() -> None:
+    """Derived ports must differ between series, or two labs could collide silently."""
+    ports = [lab.resolve_port(pinned, None) for pinned in releases()]
+
+    assert len(set(ports)) == len(ports)
+    assert lab.resolve_port(release("19.3"), None) == lab.DEFAULT_PORT

@@ -22,8 +22,8 @@ if TYPE_CHECKING:
 CE_REPOSITORY = "gitlab/gitlab-ce"
 RUNNER_REPOSITORY = "gitlab/gitlab-runner"
 DIGEST_PATTERN = re.compile("sha256:[0-9a-f]{64}")
-SERIES_PATTERN = re.compile("[0-9]+.[0-9]+")
-VERSION_PATTERN = re.compile("[0-9]+.[0-9]+.[0-9]+")
+SERIES_PATTERN = re.compile("[0-9]+\\.[0-9]+")
+VERSION_PATTERN = re.compile("[0-9]+\\.[0-9]+\\.[0-9]+")
 
 PILOT_SERIES = "16.11"
 PROBE_NEGATIVE_SERIES = "18.3"

@@ -9,7 +9,9 @@ from scripts.gitlab_versions import (
     PROBE_POSITIVE_SERIES,
     PROFILES,
     RUNNER_REPOSITORY,
+    SERIES_PATTERN,
     TARGET_SERIES,
+    VERSION_PATTERN,
     ce_image,
     profile,
     profile_releases,
@@ -141,3 +143,12 @@ def test_importing_the_matrix_contacts_no_registry() -> None:
     # The module validates its own pins at import time; a broken pin must fail here rather
     # than at the first container start.
     assert releases() == releases()
+
+
+def test_series_and_version_patterns_reject_separator_lookalikes() -> None:
+    # An unescaped dot would accept "16x11" as a series, letting a typo smuggle a
+    # non-version into the recorded matrix.
+    assert not SERIES_PATTERN.fullmatch("16x11")
+    assert not VERSION_PATTERN.fullmatch("18x3y0")
+    assert SERIES_PATTERN.fullmatch("16.11")
+    assert VERSION_PATTERN.fullmatch("18.3.0")
