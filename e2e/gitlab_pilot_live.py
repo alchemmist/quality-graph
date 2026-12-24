@@ -1312,12 +1312,7 @@ def _run_push_pipeline(
         )
         created = _watch(
             lambda: next(
-                (
-                    item
-                    for item in client.branch_pipelines(project)
-                    if item.get("sha") == sha
-                ),
-                None
+                (item for item in client.branch_pipelines(project) if item.get("sha") == sha), None
             ),
             lambda item: item is not None,
             min(120.0, timeout),

@@ -176,10 +176,7 @@ def _state(
     result = results.get(node.id)
     effective = effective_label(result.status.value if result is not None else None)
     title = _single_line(node.title) or node.id
-    # A title two checks share is not enough to point at one of them, so the lookup name
-    # already carries an identifier that the title cap cannot cut away.
     label = names.get(node.id) or _single_line(_without_note_syntax(title))[:MAX_LISTING_TITLE]
-    # Only dependencies the event projection selected are named; the shared graph may keep more.
     needed = tuple(
         _single_line(names[dependency]) for dependency in node.needs if dependency in names
     )
@@ -211,7 +208,6 @@ def _display_names(graph: Graph) -> dict[str, str]:
         )
         for node, title in zip(graph.nodes, titles, strict=True)
     }
-    # Escaping or the title cap can also make two different declared names render alike.
     collisions = {name for name in names.values() if list(names.values()).count(name) > 1}
     return {
         node_id: name if name not in collisions else _carrying_identifier(name, node_id)
@@ -440,11 +436,8 @@ def dependency_view(
     projection = _project(graph, evidence, results)
     order, states = projection.order, projection.states
     if budget < len(ACKNOWLEDGED_BLOCK):
-        # Nothing honest fits, so the whole view is given up rather than reported as if it ran.
         return _empty(projection)
     if budget <= _bare_width():
-        # Only the one sentence admitting that the budget hid something can pay for itself, so
-        # it is reported alone rather than padded into a block the budget cannot really afford.
         return _acknowledged().view(len(projection.order) + projection.unproven)
     reserve = _name_width(states)
     listing = _fit_listing(order, states, reserve, max(budget - _bare_width(), 0))
@@ -454,7 +447,6 @@ def dependency_view(
         for nodes in range(min(len(order), MAX_DIAGRAM_NODES), -1, -1):
             visible = _shrunk(order, states, kept)
             frame = _block(projection, visible, nodes)
-            # Nothing can be given up any more, so the widest shape the budget could ever see wins.
             if len(frame.text) <= budget or not kept:
                 return frame.view(unproven)
         if kept <= 1:

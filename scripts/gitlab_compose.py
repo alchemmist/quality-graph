@@ -254,9 +254,7 @@ def _verify(
             if service.get("image") != expected:
                 message = f"the {name} service is not pinned to {expected}"
                 raise RenderError(message)
-            if name == "gitlab" and service.get("platform") != (
-                pinned.ce_platform or None
-            ):
+            if name == "gitlab" and service.get("platform") != (pinned.ce_platform or None):
                 message = (
                     f"the {name} service platform is not pinned to "
                     f"{pinned.ce_platform or 'the host architecture'}"

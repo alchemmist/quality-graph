@@ -294,10 +294,6 @@ def _run(options: Options, transport: httpx.BaseTransport | None) -> Report:
         return _early_report("-", "-", "not qualified", resolved)
     plan = resolved
     server = _canonical(string(plan.settings["server-url"], "server URL"))
-    # The connection is made to the canonical origin, so the host this function decides to trust,
-    # the host the certificate is validated against, and the host named in the report are one and
-    # the same string: no userinfo, port alias, letter case or trailing dot can move the operator
-    # token to a peer that was never named.
     api_url = _canonical(_effective_api_url(options, plan))
     declaration = _declaration_label(plan)
     token = os.environ.get(options.token_environment, "")
@@ -330,9 +326,6 @@ def _run(options: Options, transport: httpx.BaseTransport | None) -> Report:
             ),
         )
     try:
-        # The connection uses the canonical origins, so the host this decision was made about is the
-        # host the operator token is sent to, with no userinfo, port alias, case or trailing dot
-        # left to redirect it.
         with HttpGitLab(server, token, api_url=api_url, transport=transport) as api:
             return Preflight(api, plan, options).report()
     except ValueError as error:
@@ -581,8 +574,6 @@ def _level_problems(key: str, levels: object) -> list[str]:
         label = entry.get("access_level_description")
         description = label if isinstance(label, str) and label else "an unnamed rule"
         level = entry.get("access_level")
-        # Level 0 means "no one allowed", which is the strictest rule, so it passes; any positive
-        # level below Maintainer hands the branch to a role that must not reach it.
         if not isinstance(level, int) or isinstance(level, bool):
             problems.append(f"{key} reported {description} without a usable level")
         elif level == 0:
@@ -751,9 +742,6 @@ class Preflight:
             self.options.service_project,
             _string_field(service, "default_branch"),
         )
-        # A check that did not pass hands back no revision, so a malformed branch document cannot
-        # steer a later read: every file read is pinned to a commit this preflight verified at the
-        # head of a protected branch, whatever the branch response claimed.
         consumer_sha = consumer_sha if consumer_branch.status is Status.PASS else None
         service_sha = service_sha if service_branch.status is Status.PASS else None
         ci_layout = _generated_ci_problem(
@@ -1002,9 +990,6 @@ class Preflight:
         if branch is None:
             return _prerequisite(capability, "service-project"), None
         quoted = urllib.parse.quote(branch, safe="")
-        # GitLab reports the access rules for a protected branch only on the exact
-        # /protected_branches/:name document; the /repository/branches/:name document this
-        # preflight reads for the head commit does not carry them.
         try:
             protection = object_value(
                 self.api.request("GET", f"/projects/{project}/protected_branches/{quoted}"),
@@ -1019,8 +1004,6 @@ class Preflight:
                 "branch commit SHA",
             )
         except GitLabError as error:
-            # A 404 from the protection document means the branch carries no protection rules at
-            # all, not that the read failed.
             unprotected = error.status == NOT_FOUND_STATUS
             return (
                 _blocked(

@@ -47,19 +47,8 @@ class GitLabRelease:
     note: str
     lab_ce_digest: str = ""
     lab_runner_digest: str = ""
-    # The CE image for this pair publishes some but not all host architectures, so the
-    # Compose document must request the platform explicitly (e.g. an amd64-only pilot
-    # image running on an arm64 host through Rosetta). Empty means the image is
-    # multi-arch and the Compose platform field must stay unset.
     ce_platform: str = ""
-    # An execution-only pilot seeds client execution and nothing else. The pair predates
-    # job-token reads the acknowledgement gate needs, so publication on that instance can
-    # only ever report BLOCKED and must not receive credentials, hooks or publication
-    # settings that imply a qualification nobody recorded.
     execution_only_seed: bool = False
-    # The legacy registration-token endpoint is the registration path such a CE documents;
-    # the current runner-creation API attributes (``runner_type``, ``access_level``) come
-    # from later minors.
     legacy_runner_registration: bool = False
 
     @property

@@ -478,7 +478,6 @@ def _labels(
         api.request("GET", f"/projects/{project}/merge_requests/{expected.merge_request}"),
         "merge request",
     )
-    # Labels describe the reconciled snapshot; never apply them to a newer head.
     if not _current(mr, expected):
         return
     existing = {
@@ -604,8 +603,6 @@ def publish_merge_request(api: HttpGitLab, project: int, mr_id: int) -> Publicat
     if not _still_current(api, expected):
         return None
     current = _phase(phases, "status", current)
-    # Decide the summary upsert against freshly read notes so a concurrent
-    # publisher's managed summary is updated instead of duplicated.
     notes = _notes(api, project, mr_id)
     changed = (
         _upsert(api, expected, _summary(expected, evidence, effective.results, state), notes, bot)
