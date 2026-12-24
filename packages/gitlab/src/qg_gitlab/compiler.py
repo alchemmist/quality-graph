@@ -588,7 +588,9 @@ class _RootDocumentLoader(yaml.SafeLoader):
     """Load hand-owned root files without rejecting GitLab-only YAML tags."""
 
 
-def _unresolved_tag(loader: object, tag_prefix: str, node: object) -> _UnresolvedTag:
+def _unresolved_tag(
+    loader: _RootDocumentLoader, tag_prefix: str, node: yaml.Node
+) -> _UnresolvedTag:
     """Treat !reference, !merge, !reset, !reuse and friends as opaque values."""
     del loader, tag_prefix, node
     return _UnresolvedTag()
@@ -597,16 +599,19 @@ def _unresolved_tag(loader: object, tag_prefix: str, node: object) -> _Unresolve
 _RootDocumentLoader.add_multi_constructor("!", _unresolved_tag)
 
 
-def _load_root_document(text: str) -> dict[str, object] | None:
+def _load_root_document(text: str) -> dict[str, JsonValue] | None:
     """Return the root mapping, or None when the document cannot be inspected."""
+    loader = _RootDocumentLoader(text)
     try:
-        document = yaml.load(text, Loader=_RootDocumentLoader)  # noqa: S506 - trusted local file
+        document = loader.get_single_data()
     except yaml.YAMLError:
         return None
+    finally:
+        loader.dispose()
     return document if isinstance(document, dict) else None
 
 
-def _root_jobs(root_document: dict[str, object]) -> frozenset[str]:
+def _root_jobs(root_document: dict[str, JsonValue]) -> frozenset[str]:
     """Name the jobs the root file defines, ignoring configuration keywords."""
     return frozenset(
         name

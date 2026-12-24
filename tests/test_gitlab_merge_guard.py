@@ -33,7 +33,7 @@ def write_root(tmp_path: Path, document: str) -> None:
     (tmp_path / ".gitlab-ci.yml").write_text(document)
 
 
-ROOT_WITH_STAGES = """\
+ROOT_WITH_STAGES = """
 stages: [setup, test, alternate]
 include: [{local: .qg/gitlab-ci.yml}]
 root-setup:
@@ -80,7 +80,7 @@ def test_a_root_stage_defined_through_reference_tags_is_not_rejected(tmp_path: P
     project = include_project(tmp_path, ci_mode="include")
     write_root(
         tmp_path,
-        """\
+        """
 .setup: &setup
   script: [echo hi]
 stages:
@@ -99,7 +99,7 @@ def test_legitimate_root_anchor_and_reference_tags_still_validate(tmp_path: Path
     project = include_project(tmp_path, ci_mode="include")
     write_root(
         tmp_path,
-        """\
+        """
 .setup: &setup
   script:
     - !reference [.common, script]
