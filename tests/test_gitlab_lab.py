@@ -452,6 +452,9 @@ class SeedHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     requests: ClassVar[list[dict[str, object]]] = []
     identities: ClassVar[Iterator[int]]
+    settings: ClassVar[dict[str, object]] = {"outbound_local_requests_whitelist": []}
+    readback_drops_allowlist: ClassVar[bool] = False
+    settings_updates: ClassVar[int] = 0
 
     def log_message(self, *args: object) -> None:
         """Keep the test output clean."""
@@ -473,6 +476,13 @@ class SeedHandler(BaseHTTPRequestHandler):
         """Issue one resource identity, so later seeds can address what earlier ones created."""
         return next(cls.identities)
 
+    @staticmethod
+    def _settings_body() -> object:
+        """Serve the instance settings a seed reads, with the allowlist readback."""
+        if SeedHandler.readback_drops_allowlist and SeedHandler.settings_updates:
+            return {}
+        return dict(SeedHandler.settings)
+
     def _handle(self, method: str) -> None:
         length = int(self.headers.get("Content-Length", "0"))
         body: object = json.loads(self.rfile.read(length)) if length else None
@@ -485,6 +495,11 @@ class SeedHandler(BaseHTTPRequestHandler):
             )
         elif method == "POST" and path in {"/runners", "/user/runners"}:
             self._send(201, {"id": self.next_identity(), "token": "glrt-runner-token"})
+        elif (method, path) in {("GET", "/application/settings"), ("PUT", "/application/settings")}:
+            if method == "PUT" and isinstance(body, dict):
+                type(self).settings.update(body)
+                type(self).settings_updates += 1
+            self._send(200, self._settings_body())
         elif method == "POST":
             identity = {"id": self.next_identity()}
             if "personal_access_tokens" in path:
@@ -514,6 +529,9 @@ def seed_laboratory(
     """Serve one seedable API on a loopback port over a private state directory."""
     SeedHandler.requests = []
     SeedHandler.identities = iter(range(100, 200))
+    SeedHandler.settings = {"outbound_local_requests_whitelist": []}
+    SeedHandler.readback_drops_allowlist = False
+    SeedHandler.settings_updates = 0
     SEED_COMPOSE.clear()
     server = HTTPServer(("127.0.0.1", 0), SeedHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -612,6 +630,9 @@ def test_seed_records_the_active_laboratory_origin(
     (tmp_path / "admin-token").write_text(ADMIN_TOKEN)
     SeedHandler.requests = []
     SeedHandler.identities = iter(range(300, 400))
+    SeedHandler.settings = {"outbound_local_requests_whitelist": []}
+    SeedHandler.readback_drops_allowlist = False
+    SeedHandler.settings_updates = 0
     server = HTTPServer(("127.0.0.1", 0), SeedHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     port = server.server_address[1]
@@ -697,6 +718,75 @@ def test_a_publication_release_still_seeds_the_full_publisher_runtime(
     assert seeding("PUT", "application/settings")
     records = json.loads((tmp_path / "projects.json").read_text())
     assert isinstance(records["publisher_user"], int)
+
+
+def test_webhook_local_access_is_allowed_only_through_the_instance_allowlist(
+    seed_laboratory: tuple[Path, HTTPServer],
+) -> None:
+    """The internal origin must be allowlisted, never granted by a global setting."""
+    tmp_path, _ = seed_laboratory
+    pin_for_seeding(tmp_path, "19.4")
+
+    lab.seed()
+
+    updates = seeding("PUT", "application/settings")
+    assert len(updates) == 1
+    body = updates[0]["body"]
+    assert isinstance(body, dict)
+    assert body.get("outbound_local_requests_whitelist") == ["gitlab"]
+    assert "allow_local_requests_from_web_hooks_and_services" not in body
+    # The allowlist write was confirmed by reading the setting back.
+    settings_reads = [
+        entry
+        for entry in SeedHandler.requests
+        if entry["method"] == "GET" and str(entry["path"]) == "/application/settings"
+    ]
+    assert len(settings_reads) == 2
+
+
+def test_the_webhook_allowlist_preserves_entries_the_instance_already_records(
+    seed_laboratory: tuple[Path, HTTPServer],
+) -> None:
+    """Allowlisting the internal origin must not remove an operator's existing entries."""
+    tmp_path, _ = seed_laboratory
+    SeedHandler.settings = {"outbound_local_requests_whitelist": ["wheelhouse", "10.0.0.0/24"]}
+    pin_for_seeding(tmp_path, "19.4")
+
+    lab.seed()
+
+    body = seeding("PUT", "application/settings")[0]["body"]
+    assert isinstance(body, dict)
+    assert body.get("outbound_local_requests_whitelist") == ["wheelhouse", "10.0.0.0/24", "gitlab"]
+    assert seeding("POST", "/hooks")
+
+
+def test_a_release_without_the_allowlist_fails_closed_before_creating_the_webhook(
+    seed_laboratory: tuple[Path, HTTPServer],
+) -> None:
+    """No hook may be created when the pinned release exposes no outbound allowlist."""
+    tmp_path, _ = seed_laboratory
+    pin_for_seeding(tmp_path, "19.4")
+    SeedHandler.settings = {}
+
+    with pytest.raises(TypeError, match="outbound_local_requests_whitelist"):
+        lab.seed()
+
+    assert not seeding("POST", "/hooks")
+
+
+def test_an_unconfirmed_allowlist_readback_fails_closed_before_creating_the_webhook(
+    seed_laboratory: tuple[Path, HTTPServer],
+) -> None:
+    """A write the instance does not confirm must stop the seed before any webhook exists."""
+    tmp_path, _ = seed_laboratory
+    pin_for_seeding(tmp_path, "19.4")
+    SeedHandler.readback_drops_allowlist = True
+
+    with pytest.raises(RuntimeError, match="did not confirm"):
+        lab.seed()
+
+    assert seeding("PUT", "application/settings")
+    assert not seeding("POST", "/hooks")
 
 
 def test_a_modern_release_registers_its_runners_through_the_current_api(
