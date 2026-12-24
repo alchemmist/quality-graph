@@ -9,7 +9,11 @@ from typing import TYPE_CHECKING, Literal, Self
 
 from qg_cli.providers import load_provider
 from quality_graph_core.graph import Graph
-from quality_graph_core.provider import GeneratedFile, ProviderInitializer
+from quality_graph_core.provider import (
+    GeneratedFile,
+    ProviderInitializer,
+    RootMergeValidator,
+)
 from quality_graph_core.workspace import read_lua_file
 
 if TYPE_CHECKING:
@@ -138,6 +142,8 @@ class Project:
                 problems.append(f"missing generated file: {item.path}")
             elif path.read_text() != item.content:
                 problems.append(f"stale generated file: {item.path}")
+        if isinstance(self.provider, RootMergeValidator):
+            problems.extend(self.provider.merge_problems(self.root, generated))
         return ValidationReport(tuple(problems))
 
     def _prettier_ignore(self, generated: GeneratedProject) -> str:

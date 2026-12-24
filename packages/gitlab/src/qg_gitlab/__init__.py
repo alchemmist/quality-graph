@@ -1,6 +1,8 @@
 """Expose the independently installed GitLab provider."""
 
-from qg_gitlab.compiler import CAPABILITIES, compile_graph, starter
+from pathlib import Path
+
+from qg_gitlab.compiler import CAPABILITIES, compile_graph, root_merge_problems, starter
 from quality_graph_core.graph import Graph
 from quality_graph_core.provider import GeneratedProject
 
@@ -14,6 +16,10 @@ class GitLabProvider:
     def generate(self, graph: Graph) -> GeneratedProject:
         """Return the complete deterministic GitLab project."""
         return compile_graph(graph)
+
+    def merge_problems(self, root: Path, generated: GeneratedProject) -> tuple[str, ...]:
+        """Report include-mode merge hazards without touching hand-owned files."""
+        return root_merge_problems(root, generated)
 
     def starter_configuration(self, default_branch: str, preset: str) -> str:
         """Return a GitLab starter for either supported repository preset."""
