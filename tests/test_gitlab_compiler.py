@@ -77,6 +77,8 @@ def test_gitlab_digest_ignores_empty_node_extensions() -> None:
         nodes=(replace(graph.nodes[0], after_script=(), artifact_paths=()),),
     )
     assert graph_digest(separately_extended) == graph_digest(graph)
+    env = replace(graph.nodes[0], environment={"after_script": "", "artifact_paths": ""})
+    assert graph_digest(replace(graph, nodes=(env,))) != graph_digest(graph)
     extended = replace(
         graph,
         nodes=(replace(graph.nodes[0], after_script=("make clean",)),),
