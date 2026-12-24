@@ -159,3 +159,53 @@ def test_dependency_view_only_reports_checks_with_admitted_evidence() -> None:
     assert view.omitted == 1
     assert "**Lint**" in view.text
     assert "**Test**" not in view.text
+
+
+def test_dependency_view_keeps_duplicate_titles_distinguishable_under_the_name_limit() -> None:
+    """Regression: the 120-character cap must not cut the identifier off duplicate titles."""
+    long_title = "T" * 118
+    projected = declared({"aaa1": (long_title, []), "aaa2": (long_title, ["aaa1"])})
+    view = dependency_view(projected, admitted(projected), {}, 100_000)
+    bullets = [line for line in view.text.splitlines() if line.startswith("- **")]
+    assert len(bullets) == 2, "both checks must still be listed"
+    names = [bullet[4:].split("**", 1)[0] for bullet in bullets]
+    assert len(names) == len(set(names)), f"duplicate listing names: {names}"
+    assert "(aaa1)" in names[0]
+    assert "(aaa2)" in names[1]
+    dependency_names = view.text.split("needs `", 1)[1].split("`", 1)[0]
+    assert dependency_names.endswith("(aaa1)")
+    for budget in range(0, 3000, 7):
+        narrow = dependency_view(projected, admitted(projected), decided(projected), budget)
+        assert narrow.width <= budget, budget
+
+
+def test_dependency_view_never_repeats_a_listing_name_after_escaping_or_capping() -> None:
+    """Regression: capping or escaping distinct titles must not make two names equal."""
+    projected = declared(
+        {
+            "one": ("a `b`" * 30, []),
+            "two": ("a b" * 40, []),
+            "tri": ("a b" * 40, ["one"]),
+        }
+    )
+    view = dependency_view(projected, admitted(projected), {}, 100_000)
+    names = [
+        line[4:].split("**", 1)[0] for line in view.text.splitlines() if line.startswith("- **")
+    ]
+    assert len(names) == 3
+    assert len(names) == len(set(names)), f"duplicate listing names: {names}"
+
+
+def test_job_link_rejects_control_characters_and_markup_schemes() -> None:
+    """Regression: an unusable or hostile job URL must never reach the note."""
+    assert job_link("https://gitlab.example/j\x00b", "logs") == ""
+    assert job_link("https://gitlab.example/j\x1fb", "logs") == ""
+    assert job_link("https://gitlab.example/j\x7fb", "logs") == ""
+    assert job_link("HTTPS://gitlab.example/j", "logs") == ""
+    projected = declared({"evil": ("Evil", [])})
+    evidence = {
+        "evil": NodeEvidence("evil", ResultStatus.PASSED, 99, "https://gitlab.example/jobs/9\x0b9")
+    }
+    poisoned = dependency_view(projected, evidence, {}, 100_000)
+    assert "](" not in poisoned.text
+    assert "9\x0b9" not in poisoned.text
