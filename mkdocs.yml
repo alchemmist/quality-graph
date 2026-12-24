@@ -22,6 +22,7 @@ nav:
   - Reference:
       - GitLab: gitlab.md
       - GitLab evidence admission: gitlab-evidence.md
+      - GitLab publisher doctor: gitlab-doctor.md
       - Configuration: configuration.md
       - Operations and flows: flows.md
       - Release flow contracts: release-flows.md
