@@ -116,6 +116,23 @@ separate shell, before artifact upload, and its exit status is never evidence.
 Use disposable isolated runners for privileged services; do not run unreviewed
 fork code on privileged infrastructure.
 
+The execution image a browser profile runs in must exist in a registry the
+runner can reach. `examples/gitlab-pilot` ships the recorded recipe as
+`examples/gitlab-pilot/Dockerfile`: pinned `python:3.12-slim`, a Docker CLI in
+the same `27.5.1` series as the daemon plus the Compose plugin, and pinned
+Playwright with Chromium and its system dependencies installed at build time,
+so the job command performs no runtime download. Build, tag and push it once:
+
+```sh
+docker build -t registry.example.com/ci/python-docker:1.0 examples/gitlab-pilot
+docker push  registry.example.com/ci/python-docker:1.0
+```
+
+A missing or drifting image is a build artifact defect, never something the job
+repairs with a runtime `pip` or browser download. To serve the image from another
+registry, retag the build and change `profiles.browser.container` in qg.yaml to
+the new reference; the declared daemon service and TLS contract stay untouched.
+
 Generation refuses to overwrite unmanaged CI files. A standalone generated CI has
 this shape; the complete generated file also includes publication admission jobs:
 
