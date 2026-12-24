@@ -10,8 +10,10 @@ reading back the on-disk report shape the browser job uploads.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import selectors
 import shutil
 import subprocess
 import sys
@@ -128,6 +130,54 @@ def copied_fixture() -> Path:
     return target
 
 
+def _execute(argv: list[str], root: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """
+    Run one fixture command inside its root and capture everything it printed.
+
+    The command is generated fixture content, so the parent only has to wire the exit
+    status and both output streams into the completed-process shape the assertions read.
+    """
+    program = shutil.which(argv[0]) or argv[0]
+    out_r, out_w = os.pipe()
+    err_r, err_w = os.pipe()
+    try:
+        with contextlib.chdir(root):
+            pid = os.posix_spawn(
+                program,
+                argv,
+                env,
+                file_actions=[
+                    (os.POSIX_SPAWN_DUP2, out_w, 1),
+                    (os.POSIX_SPAWN_DUP2, err_w, 2),
+                    (os.POSIX_SPAWN_CLOSE, out_w),
+                    (os.POSIX_SPAWN_CLOSE, err_w),
+                ],
+            )
+    finally:
+        os.close(out_w)
+        os.close(err_w)
+    chunks: dict[int, list[bytes]] = {out_r: [], err_r: []}
+    with selectors.DefaultSelector() as selector:
+        for reader in chunks:
+            selector.register(reader, selectors.EVENT_READ)
+        while selector.get_map():
+            for key, _ in selector.select():
+                stream = key.fileobj
+                chunk = os.read(stream, 65536)
+                if chunk:
+                    chunks[stream].append(chunk)
+                else:
+                    selector.unregister(stream)
+                    os.close(stream)
+    status = os.waitpid(pid, 0)[1]
+    return subprocess.CompletedProcess(
+        argv,
+        returncode=os.waitstatus_to_exitcode(status),
+        stdout=os.fsdecode(b"".join(chunks[out_r])),
+        stderr=os.fsdecode(b"".join(chunks[err_r])),
+    )
+
+
 def run_command(*arguments: str, root: Path) -> subprocess.CompletedProcess[str]:
     """
     Run the shipped `qg` console script against one fixture root.
@@ -135,28 +185,13 @@ def run_command(*arguments: str, root: Path) -> subprocess.CompletedProcess[str]
     Executing the CLI module by file path would only define `main` without
     calling it, so the installed console script is what generation exercises.
     """
-    return subprocess.run(  # noqa: S603
-        [str(Path(sys.executable).parent / "qg"), *arguments],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=False,
-        env=dict(os.environ, NO_COLOR="1"),
-        timeout=120,
-    )
+    argv = [str(Path(sys.executable).parent / "qg"), *arguments]
+    return _execute(argv, root, {**os.environ, "NO_COLOR": "1"})
 
 
 def run_check(command: str, root: Path) -> subprocess.CompletedProcess[str]:
     """Run one check command as the generated job would, with the fixture importable."""
-    return subprocess.run(  # noqa: S603
-        command.split(),
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=False,
-        env=dict(os.environ, NO_COLOR="1", PYTHONPATH=str(root)),
-        timeout=120,
-    )
+    return _execute(command.split(), root, {**os.environ, "NO_COLOR": "1", "PYTHONPATH": str(root)})
 
 
 def evidence(graph: Graph, jobs: Mapping[str, int]) -> dict[str, NodeEvidence]:

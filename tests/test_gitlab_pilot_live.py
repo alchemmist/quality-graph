@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import TYPE_CHECKING, ClassVar
@@ -26,11 +27,13 @@ from scripts.gitlab_capability import BLOCKED
 from scripts.gitlab_versions import release
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
-ADMIN_TOKEN = "glpat-local-laboratory-admin-secret"  # noqa: S105
-RUNNER_TOKEN = "glrt-local-laboratory-runner-secret"  # noqa: S105
+    from quality_graph_core.result import JsonValue
+
+ADMIN_TOKEN = f"glpat-local-laboratory-admin-{secrets.token_hex(16)}"
+RUNNER_TOKEN = f"glrt-local-laboratory-runner-{secrets.token_hex(16)}"
 PROJECT = 101
 SHA = "0" * 40
 
@@ -48,7 +51,7 @@ class Handler(BaseHTTPRequestHandler):
     cancels: ClassVar[int] = 0
     retries: ClassVar[int] = 0
 
-    def log_message(self, *args: object) -> None:
+    def log_message(self, *args: str) -> None:
         """Keep the test output clean."""
 
     def do_GET(self) -> None:
@@ -93,7 +96,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
         self._send(404, {"message": f"unrouted {method} {path}"})
 
-    def _read_body(self) -> dict[str, object]:
+    def _read_body(self) -> dict[str, JsonValue]:
         """
         Read one request body and remember which scenario asked.
 
@@ -115,7 +118,7 @@ class Handler(BaseHTTPRequestHandler):
             type(self).script = _declared_script(body)
         return body if isinstance(body, dict) else {}
 
-    def _send(self, status: int, body: object) -> None:
+    def _send(self, status: int, body: JsonValue | bytes) -> None:
         raw = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(status)
         self.send_header(
@@ -143,7 +146,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(405, {"message": f"{self.command} {self.path} refused"})
         self.wfile.flush()
 
-    def _reads(self) -> list[tuple[object, object]]:
+    def _reads(self) -> list[tuple[Callable[[str], bool], Callable[[], None]]]:
         """List the reads one pilot pass performs, in the order they are checked."""
         return [
             (lambda path: path == "/api/v4/version", self._version),
@@ -158,7 +161,7 @@ class Handler(BaseHTTPRequestHandler):
             (lambda path: path.endswith("/pipelines"), self._pipelines),
         ]
 
-    def _writes(self) -> list[tuple[object, object]]:
+    def _writes(self) -> list[tuple[Callable[[str], bool], Callable[[], None]]]:
         """List the writes one pilot pass performs, in the order they are checked."""
         return [
             (lambda path: path.endswith("/ci/lint"), self._lint),
@@ -193,7 +196,7 @@ class Handler(BaseHTTPRequestHandler):
     def _jobs(self) -> None:
         self._send(200, self._job_list())
 
-    def _job_list(self) -> list[dict[str, object]]:
+    def _job_list(self) -> list[dict[str, JsonValue]]:
         """
         List the jobs one pipeline owns, as a runner would leave them.
 
@@ -256,7 +259,7 @@ class Handler(BaseHTTPRequestHandler):
         type(self).cancels += 1
         self._send(200, self._pipeline_body("canceled"))
 
-    def _runner(self) -> dict[str, object]:
+    def _runner(self) -> dict[str, JsonValue]:
         return {
             "id": 9,
             "description": "pilot execution",
@@ -266,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
             "token": RUNNER_TOKEN,
         }
 
-    def _pipeline_body(self, status: str | None = None) -> dict[str, object]:
+    def _pipeline_body(self, status: str | None = None) -> dict[str, JsonValue]:
         """
         Report one pipeline, progressing the way an instance does while a job runs.
 
@@ -281,7 +284,7 @@ class Handler(BaseHTTPRequestHandler):
             return {**self._progressed(), "status": "failed"}
         return self._progressed(status)
 
-    def _progressed(self, status: str | None = None) -> dict[str, object]:
+    def _progressed(self, status: str | None = None) -> dict[str, JsonValue]:
         return {
             "id": 55,
             "sha": SHA,
@@ -306,7 +309,7 @@ class Handler(BaseHTTPRequestHandler):
             return "canceled" if type(self).cancels else "running"
         return type(self).pipeline_status
 
-    def _job(self, job_id: int, status: str | None = None) -> dict[str, object]:
+    def _job(self, job_id: int, status: str | None = None) -> dict[str, JsonValue]:
         return {
             "id": job_id,
             "name": "qg:mr:verify",
@@ -339,7 +342,7 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     @staticmethod
-    def _artifact_body() -> dict[str, object]:
+    def _artifact_body() -> dict[str, JsonValue]:
         status = str(Handler.pipeline_status)
         return {
             "status": status,
@@ -348,7 +351,7 @@ class Handler(BaseHTTPRequestHandler):
         }
 
 
-def _declared_script(body: dict[str, object]) -> str:
+def _declared_script(body: dict[str, JsonValue]) -> str:
     """
     Read the script one commit body declares for the pilot node.
 
@@ -403,10 +406,10 @@ def instance(tmp_path: Path) -> Iterator[tuple[str, Path]]:
     server.shutdown()
 
 
-def options(instance: tuple[str, Path], tmp_path: Path, **overrides: object) -> argparse.Namespace:
+def options(instance: tuple[str, Path], tmp_path: Path) -> argparse.Namespace:
     """Build one parsed run configuration without ever naming a secret on a command line."""
     origin, token = instance
-    values: dict[str, object] = {
+    values = {
         "server": origin,
         "token_file": token,
         "version": "16.11",
@@ -416,7 +419,6 @@ def options(instance: tuple[str, Path], tmp_path: Path, **overrides: object) -> 
         "show_prerequisites": False,
         "running_status": "running",
     }
-    values.update(overrides)
     return argparse.Namespace(**values)
 
 
@@ -608,9 +610,8 @@ def test_evidence_is_written_private_and_bounded(tmp_path: Path) -> None:
 def test_parser_never_accepts_a_secret_as_an_argument(tmp_path: Path) -> None:
     """The credential is named by file path, so it cannot reach a process list."""
     parser = pilot.build_parser()
-    destinations = {action.dest for action in parser._actions}  # noqa: SLF001
+    destinations = set(vars(parser.parse_args([])))
     assert destinations == {
-        "help",
         "token_file",
         "server",
         "version",
