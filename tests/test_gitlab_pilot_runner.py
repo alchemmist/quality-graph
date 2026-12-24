@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -156,6 +157,24 @@ def test_runner_configuration_reaches_only_the_isolated_tls_daemon() -> None:
     assert "concurrent = 1" in configuration
 
 
+def test_runner_privilege_is_set_where_runner_16_11_reads_it() -> None:
+    """The 16.11 Runner only honours ``privileged`` inside ``[runners.docker]``."""
+    configuration = pilot.runner_config("glrt-pilot-registration-token", "qg-pilot-runner")
+    parsed = tomllib.loads(configuration)
+    (runner,) = parsed["runners"]
+    docker_options = runner["docker"]
+    # ``privileged`` on the runner itself is silently ignored by the 16.11
+    # Runner, leaving jobs unprivileged against the DinD daemon.
+    assert "privileged" not in runner
+    assert docker_options["privileged"] is True
+    assert docker_options["host"] == f"tcp://{pilot.DIND_SERVICE}:2376"
+    assert docker_options["network_mode"] == "host"
+    assert docker_options["pull_policy"] == "if-not-present"
+    assert runner["url"] == "http://gitlab:8929"
+    assert runner["token"] == "glrt-pilot-registration-token"  # noqa: S105
+    assert parsed["concurrent"] == 1
+
+
 def test_runner_configuration_requires_a_real_token_and_stays_private(
     pilot_state: dict[str, Path],
 ) -> None:
@@ -203,6 +222,72 @@ def test_digest_pairs_outside_the_pilot_repositories_are_refused() -> None:
         )
         == DIGESTS
     )
+
+
+def test_runner_service_without_published_ports_or_shared_certificates_is_rejected() -> None:
+    """Runner services must reach the daemon only through the shared TLS certs."""
+    published = document()
+    published["services"]["execution-runner"]["ports"] = ["127.0.0.1:2376:2376"]
+    with pytest.raises(pilot.PilotRenderError, match="publish no host port"):
+        pilot.verify_document(published)
+    uncertified = document()
+    uncertain = uncertified["services"]["publisher-runner"]
+    uncertain["volumes"] = [
+        str(item) for item in uncertain["volumes"] if "pilot-dind" not in str(item)
+    ]
+    with pytest.raises(pilot.PilotRenderError, match="certificates read-only"):
+        pilot.verify_document(uncertified)
+
+
+@pytest.mark.usefixtures("pilot_state")
+def test_container_operations_reverify_the_definition_and_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A definition edited after the pin never reaches Docker unverified."""
+    pilot.pin("16.11", DIGESTS)
+    monkeypatch.setattr(pilot, "run", lambda *_: pytest.fail("Docker was addressed"))
+    monkeypatch.setattr(pilot.shutil, "which", lambda _: "docker-compose")
+    tampered = pilot.active_definition()
+    recorded = yaml.safe_load(tampered.read_text())
+    recorded["services"]["execution-runner"]["volumes"].append(
+        "/var/run/docker.sock:/var/run/docker.sock"
+    )
+    tampered.write_text(yaml.safe_dump(recorded))
+    with pytest.raises(pilot.PilotRenderError, match="host Docker socket"):
+        pilot.main(["status"])
+
+
+def _private_token_file(state: dict[str, Path], permissions: int) -> Path:
+    token_file = state["PILOT"] / "runner-token"
+    token_file.parent.mkdir(parents=True, exist_ok=True)
+    token_file.write_text("glrt-pilot-registration-token\n")
+    token_file.chmod(permissions)
+    return token_file
+
+
+def test_config_operation_hydrates_from_a_private_token_file(
+    pilot_state: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`config` reads one private token file and writes one private config."""
+    source = _private_token_file(pilot_state, 0o600)
+    assert pilot.main(["config", "--token-file", str(source)]) == 0
+    written = (pilot_state["RUNNER_CONFIG"]).read_text()
+    assert "glrt-pilot-registration-token" in written
+    recorded = capsys.readouterr().out
+    assert "glrt-pilot-registration-token" not in recorded
+    assert "Runner configuration:" in recorded
+
+
+def test_config_operation_fails_closed_over_missing_or_shared_token_files(
+    pilot_state: dict[str, Path],
+) -> None:
+    """No silent traceback and no copy of a group-readable registration token."""
+    with pytest.raises(pilot.PilotRenderError, match="registration token"):
+        pilot.main(["config"])
+    loose = _private_token_file(pilot_state, 0o644)
+    with pytest.raises(pilot.PilotRenderError, match="readable by group or others"):
+        pilot.main(["config", "--token-file", str(loose)])
+    assert not pilot_state["RUNNER_CONFIG"].exists()
 
 
 def test_pilot_pin_state_stays_inside_the_ignored_laboratory_directory(
