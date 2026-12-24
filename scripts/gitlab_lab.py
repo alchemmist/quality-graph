@@ -854,10 +854,7 @@ def probe(project: str | None = None) -> dict[str, JsonValue]:
         sentinel_capability(observed),
         (_publisher_identity(records),),
     )
-    result = cast(
-        "dict[str, JsonValue]",
-        report(f"{pinned.ce_version}+runner-{pinned.runner_version}", capabilities),
-    )
+    result = report(f"{pinned.ce_version}+runner-{pinned.runner_version}", capabilities)
     write_state(STATE / f"probe-{pinned.ce_version}.json", result)
     return result
 
