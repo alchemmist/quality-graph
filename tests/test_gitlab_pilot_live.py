@@ -660,3 +660,54 @@ def test_failure_report_classifies_without_inventing_a_pass() -> None:
     assert pilot.scenario_result("quality-failure", "failed", observation)["passed"] is True
     assert pilot.scenario_result("success", "success", observation)["passed"] is False
     assert pilot.scenario_result("success", "success", {}, "boom")["passed"] is False
+
+
+def test_redactor_keeps_derived_absence_assertions() -> None:
+    """An assertion about a credential's absence is a derived fact, not the credential."""
+    sanitized = pilot.Redactor().payload(
+        {
+            "write_credential_absent": True,
+            "result_artifact_present": True,
+            "runner_credentials_registered": 2,
+            "access_token": "glpat-secret",
+            "api_key": "abc123",
+        }
+    )
+    assert sanitized["write_credential_absent"] is True
+    assert sanitized["result_artifact_present"] is True
+    assert sanitized["runner_credentials_registered"] == 2
+    assert sanitized["access_token[redacted]"] == "[redacted]"
+    assert sanitized["api_key[redacted]"] == "[redacted]"
+
+
+def test_push_flow_selects_the_pipeline_of_its_own_commit(
+    instance: tuple[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Scenario branches carry push pipelines too, so the push claim needs the new sha."""
+    stale = {
+        "id": 40,
+        "sha": "f" * 40,
+        "status": "success",
+        "source": "push",
+        "ref": "old-scenario-branch",
+    }
+    deferred = {
+        "id": 41,
+        "sha": SHA,
+        "status": "success",
+        "source": "push",
+        "ref": "pilot-push-branch",
+    }
+
+    def answer_with_old_and_new(self: Handler) -> None:
+        self._send(200, [stale, deferred])
+
+    monkeypatch.setattr(Handler, "_pipelines", answer_with_old_and_new)
+    document = pilot.run(options(instance, tmp_path))
+    push = document["push_pipeline"]
+    assert push["started"] is True
+    # The claim must be attached to the new commit's pipeline, not to the stale one the
+    # listing also offers: the runner cannot be id-agnostic the way the stand-in is.
+    calls = " ".join(Handler.calls)
+    assert "/pipelines/41" in calls
+    assert "/pipelines/40" not in calls
