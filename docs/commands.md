@@ -22,8 +22,10 @@ support exact inverse commands, survive reruns and line movement, and disappear 
 state when their finding, file, or node target no longer exists.
 
 With `policy.approvals.node: true`, `/qg ignore <node>` marks the node **skipped** for this PR,
-including when its command exits unsuccessfully and reports no findings. A skipped node does not
-block the aggregate `Quality Graph` check. `/qg remove-ignore <node>` restores normal evaluation.
+including when it reports approvable quality findings. A skipped node does not block the
+aggregate `Quality Graph` check. Command, adapter, protocol, infrastructure and cancellation
+failures stay failed: whole-node approval applies only to quality failures and passing
+executions. `/qg remove-ignore <node>` restores normal evaluation.
 This changes the published result, not the native job: require the [aggregate check](required-checks.md),
 not individual jobs, for merge protection. Missing evidence, cancellation and framework errors still block
 blocking nodes.

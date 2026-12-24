@@ -120,6 +120,46 @@ def test_authorized_approvals_are_idempotent_and_preserve_other_labels(
     assert not any("/retry" in str(obj(request)["path"]) for request in requests)
 
 
+def test_command_failures_cannot_be_approved(fake_gitlab: FakeGitLabScenario) -> None:
+    value = configured(fake_gitlab, "/qg ignore quality")
+    # The node failed because its declared command exited nonzero with
+    # allow_failure disabled: a genuine native command failure.
+    resources = obj(value["resources"])
+    text = str(resources["/projects/1/repository/files/qg.yaml/raw"])
+    command_failed = replace(
+        result_for(fake_gitlab),
+        status=ResultStatus.FAILED,
+        failure_kind=FailureKind.COMMAND,
+        provenance=replace(
+            result_for(fake_gitlab).provenance, graph_digest=graph_digest(Graph.from_yaml(text))
+        ),
+        findings=(),
+    )
+    value["artifacts"] = {"1:90": archive([command_failed])}
+    jobs = obj(value["jobs"])["1:200"]
+    assert isinstance(jobs, list)
+    obj(jobs[0]).update(status="failed", allow_failure=False)
+    fake_gitlab.reset(value)
+
+    assert publish(fake_gitlab) == "failed"
+
+    snapshot = fake_gitlab.snapshot()
+    requests = snapshot["requests"]
+    assert isinstance(requests, list)
+    for request in requests:
+        body = obj(request).get("body")
+        if not isinstance(body, dict):
+            continue
+        serialized = str(body.get("body"))
+        if "quality-graph:gitlab:record" in serialized:
+            # Only the read-only acknowledgment is recorded; no approval of
+            # the whole node and no `add` operation may exist.
+            assert "node:quality" not in serialized
+            assert '"operation":"add"' not in serialized.replace(" ", "")
+    labels = obj(obj(snapshot["merge_requests"])["1:4"])["labels"]
+    assert "qg:failed" in labels
+
+
 @pytest.mark.parametrize("access", [0, 10, 20, 30])
 def test_unauthorized_commands_cannot_approve_a_quality_failure(
     fake_gitlab: FakeGitLabScenario, access: int
