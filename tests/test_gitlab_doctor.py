@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 from typing import TYPE_CHECKING
 
 import httpx
@@ -7,7 +8,8 @@ import pytest
 import yaml
 
 from qg_gitlab import doctor
-from qg_gitlab.compiler import compile_graph, starter
+from qg_gitlab.api import HttpGitLab
+from qg_gitlab.compiler import compile_graph, configuration, starter
 from quality_graph_core.graph import Graph
 
 if TYPE_CHECKING:
@@ -17,6 +19,7 @@ if TYPE_CHECKING:
     from quality_graph_core.result import JsonValue
 
 SERVER = "https://gitlab.example.test"
+OPERATOR_ENV = "QG_GITLAB_DOCTOR_TOKEN"
 PATH = "/api/v4"
 CONSUMER = 123
 SERVICE = 456
@@ -939,3 +942,229 @@ def test_doctor_checks_include_at_protected_revision(run: Callable[..., tuple[in
     )
     code, report = run(text, scenario, arguments=ATTESTATIONS)
     assert code == 0, report
+
+
+def test_doctor_blocks_a_release_it_cannot_recognize(
+    run: Callable[..., tuple[int, str]],
+) -> None:
+    text = declaration()
+    scenario = Scenario(text, overrides={f"{PATH}/version": {"version": "nightly-build"}})
+
+    code, report = run(text, scenario, arguments=ATTESTATIONS)
+
+    assert code == 1
+    assert "server-version" in report
+    assert "nightly-build is not a recognizable release" in report
+    assert "Report the exact server version" in report
+
+
+def test_doctor_blocks_a_publisher_account_the_server_misidentifies(
+    run: Callable[..., tuple[int, str]],
+) -> None:
+    text = declaration()
+    scenario = Scenario(
+        text,
+        overrides={
+            f"{PATH}/users/{PUBLISHER}": {
+                "id": 999,
+                "username": "qg-publisher",
+                "state": "active",
+            }
+        },
+    )
+
+    code, report = run(text, scenario, arguments=ATTESTATIONS)
+
+    assert code == 1
+    assert "publisher-user" in report
+    assert "GitLab returned user 999 for 42" in report
+
+
+def test_doctor_blocks_a_project_the_server_misidentifies(
+    run: Callable[..., tuple[int, str]],
+) -> None:
+    text = declaration()
+    scenario = Scenario(text, overrides={f"{PATH}/projects/{CONSUMER}": {"id": 999}})
+
+    code, report = run(text, scenario, arguments=ATTESTATIONS)
+
+    assert code == 1
+    assert "consumer-project" in report
+    assert "GitLab returned project 999 for 123" in report
+
+
+def test_doctor_blocks_a_membership_read_that_neither_allows_nor_denies(
+    run: Callable[..., tuple[int, str]],
+) -> None:
+    text = declaration()
+    scenario = Scenario(text, failures={f"{PATH}/projects/{CONSUMER}/members/all/{PUBLISHER}": 500})
+
+    code, report = run(text, scenario, arguments=ATTESTATIONS)
+
+    assert code == 1
+    assert "bot-access-consumer" in report
+    assert "HTTP 500" in report
+
+
+def test_doctor_blocks_a_membership_document_that_is_not_usable(
+    run: Callable[..., tuple[int, str]],
+) -> None:
+    text = declaration()
+    scenario = Scenario(
+        text,
+        overrides={f"{PATH}/projects/{SERVICE}/members/all/{PUBLISHER}": ["membership"]},
+    )
+
+    code, report = run(text, scenario, arguments=ATTESTATIONS)
+
+    assert code == 1
+    assert "bot-access-service" in report
+    assert "Rerun with a trusted operator token" in report
+
+
+def test_doctor_blocks_merge_settings_the_server_did_not_report(
+    run: Callable[..., tuple[int, str]],
+) -> None:
+    text = declaration()
+    scenario = Scenario(
+        text,
+        overrides={
+            f"{PATH}/projects/{CONSUMER}": {
+                "id": CONSUMER,
+                "path_with_namespace": "group/consumer",
+                "default_branch": "main",
+            }
+        },
+    )
+
+    code, report = run(text, scenario, arguments=ATTESTATIONS)
+
+    assert code == 1
+    assert "consumer-merge-checks" in report
+    assert "the pipeline requirement was not reported" in report
+    assert "the skipped-pipeline setting was not reported" in report
+
+
+def test_doctor_blocks_a_protection_document_that_is_not_usable(
+    run: Callable[..., tuple[int, str]],
+) -> None:
+    text = declaration()
+    scenario = Scenario(
+        text,
+        overrides={f"{PATH}/projects/{SERVICE}/protected_branches/main": "not-a-document"},
+    )
+
+    code, report = run(text, scenario, arguments=ATTESTATIONS)
+
+    assert code == 1
+    assert "service-branch-protection" in report
+    assert "Rerun with a trusted operator token" in report
+
+
+def test_doctor_blocks_a_declaration_the_server_would_not_serve(
+    run: Callable[..., tuple[int, str]],
+) -> None:
+    text = declaration()
+    scenario = Scenario(
+        text, failures={f"{PATH}/projects/{CONSUMER}/repository/files/qg.yaml/raw": 500}
+    )
+
+    code, report = run(text, scenario, arguments=ATTESTATIONS)
+
+    assert code == 1
+    assert "consumer-declaration-deployed" in report
+    assert "qg.yaml could not be read: GitLab API returned HTTP 500" in report
+
+
+def test_doctor_blocks_a_service_pipeline_the_server_would_not_serve(
+    run: Callable[..., tuple[int, str]],
+) -> None:
+    text = declaration()
+    scenario = Scenario(
+        text, failures={f"{PATH}/projects/{SERVICE}/repository/files/.gitlab-ci.yml/raw": 500}
+    )
+
+    code, report = run(text, scenario, arguments=ATTESTATIONS)
+
+    assert code == 1
+    assert "service-publisher-deployed" in report
+    assert ".gitlab-ci.yml could not be read: GitLab API returned HTTP 500" in report
+
+
+def test_doctor_blocks_a_deployed_publisher_the_server_cannot_parse(
+    run: Callable[..., tuple[int, str]],
+) -> None:
+    text = declaration()
+    scenario = Scenario(
+        text,
+        overrides={
+            f"{PATH}/projects/{SERVICE}/repository/files/.gitlab-ci.yml/raw": "publish: [unclosed"
+        },
+    )
+
+    code, report = run(text, scenario, arguments=ATTESTATIONS)
+
+    assert code == 1
+    assert "publisher-content" in report
+    assert "the deployed publisher CI is not valid YAML" in report
+
+
+def _preflight(text: str, tmp_path: Path, *, drop: tuple[str, ...] = ()) -> doctor.Report:
+    """Run one preflight against a scenario with selectively withheld compiler output."""
+    scenario = Scenario(text)
+    graph = Graph.from_yaml(text)
+    project = compile_graph(graph)
+    files = tuple(
+        dataclasses.replace(
+            item,
+            content=item.content.removeprefix(doctor.GENERATED_HEADER)
+            if str(item.path) == ".gitlab-ci.yml"
+            else item.content,
+        )
+        for item in project.files
+        if str(item.path) not in drop
+    )
+    plan = doctor.Plan(
+        graph,
+        configuration(graph),
+        dataclasses.replace(project, files=files),
+        PUBLISHER,
+    )
+    options = doctor.Options(
+        root=tmp_path,
+        consumer_project=CONSUMER,
+        service_project=SERVICE,
+        token_environment=OPERATOR_ENV,
+        api_url=None,
+        attestations=frozenset(doctor.ALL_ATTESTATIONS),
+    )
+    with HttpGitLab(SERVER, CREDENTIAL, transport=scenario.transport()) as api:
+        return doctor.Preflight(api, plan, options).report()
+
+
+def test_preflight_blocks_generated_outputs_the_compiler_did_not_provide(
+    tmp_path: Path,
+) -> None:
+    report = _preflight(
+        declaration(),
+        tmp_path,
+        drop=(".gitlab-ci.yml", ".qg/gitlab-publisher.yml"),
+    )
+    details = {check.capability: check.detail for check in report.checks}
+
+    assert details["consumer-ci-deployed"] == "the compiler did not generate .gitlab-ci.yml"
+    assert (
+        details["service-publisher-deployed"]
+        == "the compiler did not generate .qg/gitlab-publisher.yml"
+    )
+
+
+def test_preflight_blocks_a_generated_pipeline_without_the_overwrite_marker(
+    tmp_path: Path,
+) -> None:
+    report = _preflight(declaration(), tmp_path)
+    detail = {check.capability: check.detail for check in report.checks}["consumer-ci-deployed"]
+
+    assert detail == (
+        "the generated .gitlab-ci.yml does not carry the Quality Graph overwrite marker"
+    )
