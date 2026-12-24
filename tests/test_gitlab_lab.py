@@ -542,6 +542,98 @@ def seeding(method: str, fragment: str) -> list[dict[str, object]]:
     ]
 
 
+def test_an_isolated_modern_lab_on_port_8930_reports_and_seeds_its_own_origin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lab pinned on another port must never record the default lab's origin."""
+    monkeypatch.setattr(lab, "STATE", tmp_path)
+    lab.write_state(
+        tmp_path / "pin.json",
+        {
+            "series": "19.4",
+            "ce_version": "19.4.0",
+            "runner_version": "19.4.0",
+            "port": 8930,
+        },
+    )
+    (tmp_path / "admin-token").write_text(ADMIN_TOKEN)
+
+    assert lab.active_server() == "http://127.0.0.1:8930"
+    with lab.LabClient() as client:
+        # The e2e scenarios construct the client with no arguments, so the origin the
+        # client addresses must come from the pin, not from a checked-in constant.
+        assert str(client.client.base_url).rstrip("/") == "http://127.0.0.1:8930/api/v4"
+
+
+def test_lab_client_defaults_to_the_bootstrap_administrator_of_the_active_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``LabClient()`` is what the e2e scenarios use, so it must need no arguments."""
+    monkeypatch.setattr(lab, "STATE", tmp_path)
+    pin_for_seeding(tmp_path, "19.4")
+
+    with lab.LabClient() as client:
+        assert client.pinned == lab.release("19.4")
+        assert client.client.headers["PRIVATE-TOKEN"] == ADMIN_TOKEN
+
+
+def test_lab_client_preserves_an_explicitly_resolved_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seeding still speaks the dialect of the release it already resolved."""
+    monkeypatch.setattr(lab, "STATE", tmp_path)
+    pin_for_seeding(tmp_path, "19.4")
+
+    with lab.LabClient(lab.release("18.4")) as client:
+        assert client.pinned == lab.release("18.4")
+        assert client.client.headers["PRIVATE-TOKEN"] == ADMIN_TOKEN
+
+
+def test_lab_client_reports_through_the_credential_in_one_recorded_token_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A token path binds that credential, never the lab administrator bootstrap token."""
+    monkeypatch.setattr(lab, "STATE", tmp_path)
+    reporter = tmp_path / "reporter-token"
+    reporter.write_text("glpat-reporter-token")
+    pin_for_seeding(tmp_path, "19.4")
+
+    with lab.LabClient(reporter) as client:
+        assert client.client.headers["PRIVATE-TOKEN"] == "glpat-reporter-token"
+        assert client.pinned == lab.release("19.4")
+
+
+def test_seed_records_the_active_laboratory_origin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recorded host origin must follow an isolated pin, not the default port."""
+    monkeypatch.setattr(lab, "STATE", tmp_path)
+    monkeypatch.setattr(lab, "compose", lambda *arguments: SEED_COMPOSE.append(arguments) or b"")
+    (tmp_path / "admin-token").write_text(ADMIN_TOKEN)
+    SeedHandler.requests = []
+    SeedHandler.identities = iter(range(300, 400))
+    server = HTTPServer(("127.0.0.1", 0), SeedHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    lab.write_state(
+        tmp_path / "pin.json",
+        {
+            "series": "19.4",
+            "ce_version": "19.4.0",
+            "runner_version": "19.4.0",
+            "port": port,
+        },
+    )
+    try:
+        lab.seed()
+    finally:
+        server.shutdown()
+
+    records = json.loads((tmp_path / "projects.json").read_text())
+    assert records["server"] == f"http://127.0.0.1:{port}"
+    assert records["internal_server"] == "http://gitlab:8929"
+
+
 def test_an_execution_only_pilot_seed_creates_no_publisher_access_or_modern_setting(
     seed_laboratory: tuple[Path, HTTPServer],
 ) -> None:

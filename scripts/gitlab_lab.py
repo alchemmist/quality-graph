@@ -56,6 +56,7 @@ from scripts.gitlab_versions import (
     CE_REPOSITORY,
     CURRENT_LAB_SERIES,
     RUNNER_REPOSITORY,
+    GitLabRelease,
     ce_image,
     profile_releases,
     profiles,
@@ -67,14 +68,12 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from quality_graph_core.result import JsonValue
-    from scripts.gitlab_versions import GitLabRelease
 
 ROOT = Path(__file__).resolve().parents[1]
 LAB = ROOT / "tests/gitlab"
 STATE = LAB / ".state"
-SERVER = "http://127.0.0.1:8929"
-INTERNAL_SERVER = "http://gitlab:8929"
 DEFAULT_PORT = 8929
+INTERNAL_SERVER = "http://gitlab:8929"
 SENTINEL_VARIABLE = "QG_LAB_SENTINEL"
 SENTINEL_VALUE = "overridable"
 BOOTSTRAP = (
@@ -344,12 +343,26 @@ class ProbeClient:
 class LabClient:
     """Seed disposable projects through the real GitLab REST interface."""
 
-    def __init__(self, pinned: GitLabRelease) -> None:
-        """Load the lab-only bootstrap credential and remember which API dialect to speak."""
-        self.pinned = pinned
+    def __init__(self, source: GitLabRelease | Path | None = None) -> None:
+        """
+        Bind exactly one recorded credential to the actively pinned laboratory.
+
+        ``LabClient()`` speaks for the lab-only bootstrap administrator, so seeding and
+        e2e bookkeeping need no explicit release: the dialect comes from the active pin,
+        exactly like the port the API is addressed on. Passing one explicit
+        :class:`GitLabRelease` preserves that path for callers that already resolved
+        one (``seed``), and passing a :class:`Path` binds the credential recorded in
+        that file instead of the bootstrap token, so a reporter exercises only the
+        access level its token carries and never the administrator's.
+        """
+        if isinstance(source, GitLabRelease):
+            self.pinned = source
+        else:
+            self.pinned = release(_active_series())
+        token = source if isinstance(source, Path) else STATE / "admin-token"
         self.client = httpx.Client(
             base_url=f"{active_server()}/api/v4",
-            headers={"PRIVATE-TOKEN": (STATE / "admin-token").read_text().strip()},
+            headers={"PRIVATE-TOKEN": token.read_text().strip()},
             timeout=60,
             trust_env=False,
         )
@@ -692,7 +705,7 @@ def seed() -> None:
         consumer = client.project("consumer", team)
         publisher = client.project("publisher", team)
         values = {
-            "server": SERVER,
+            "server": active_server(),
             "internal_server": INTERNAL_SERVER,
             "consumer": consumer,
             "publisher": publisher,
