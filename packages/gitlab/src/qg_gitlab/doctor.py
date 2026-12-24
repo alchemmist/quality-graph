@@ -562,7 +562,7 @@ def _raw_path(project: int, path: str, sha: str) -> str:
     return f"/projects/{project}/repository/files/{quoted}/raw?ref={sha}"
 
 
-def _level_problems(key: str, levels: object) -> list[str]:
+def _level_problems(key: str, levels: JsonValue) -> list[str]:
     """List every access-rule weakness on one protection rule list."""
     if not isinstance(levels, list):
         return [f"{key} was not reported"]
@@ -602,7 +602,7 @@ def _protection_problems(value: Mapping[str, JsonValue]) -> list[str]:
     return problems
 
 
-def _publisher_problems(value: object, settings: Mapping[str, JsonValue]) -> list[str]:
+def _publisher_problems(value: JsonValue, settings: Mapping[str, JsonValue]) -> list[str]:
     """List every trust weakness in the deployed publisher pipeline."""
     if not isinstance(value, dict):
         return ["the deployed publisher configuration is not a mapping"]
@@ -1154,7 +1154,7 @@ class Preflight:
         if payload is None:
             return _prerequisite(capability, "service-publisher-deployed")
         try:
-            value: object = yaml.safe_load(payload.decode())
+            value: JsonValue = yaml.safe_load(payload.decode())
         except (UnicodeDecodeError, yaml.YAMLError) as error:
             return _blocked(
                 capability,

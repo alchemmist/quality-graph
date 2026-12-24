@@ -23,7 +23,7 @@ SERVICE = 456
 PUBLISHER = 42
 SHA = "a" * 40
 ATTESTATIONS = ("--attest-runner-isolation", "--attest-secret-controls")
-TOKEN = "secret-operator-token"  # noqa: S105
+CREDENTIAL = "secret-operator-token"
 CONSUMER_PROJECT: dict[str, JsonValue] = {
     "id": CONSUMER,
     "path_with_namespace": "group/consumer",
@@ -76,12 +76,12 @@ class Scenario:
         self,
         text: str,
         *,
-        overrides: Mapping[str, object] | None = None,
+        overrides: Mapping[str, JsonValue] | None = None,
         failures: Mapping[str, int] | None = None,
     ) -> None:
         """Route every doctor read to the compiled declaration it should serve."""
         self.files = generated_files(text)
-        routes: dict[str, object] = {
+        routes: dict[str, JsonValue] = {
             f"{PATH}/version": {"version": "18.4.2-ee"},
             f"{PATH}/user": {"id": 7, "username": "operator"},
             f"{PATH}/users/{PUBLISHER}": {
@@ -161,7 +161,7 @@ def run(
         scenario: Scenario | None = None,
         *,
         arguments: tuple[str, ...] = (),
-        credential: str = TOKEN,
+        credential: str = CREDENTIAL,
     ) -> tuple[int, str]:
         (tmp_path / "qg.yaml").write_text(text)
         monkeypatch.setenv("QG_GITLAB_DOCTOR_TOKEN", credential)
@@ -782,8 +782,8 @@ def test_doctor_honors_an_explicit_override_of_the_declared_origin(
     assert "API URL" in report
     assert "operator:secret@" not in report
     assert scenario.hosts <= {"gitlab.example.test"}
-    assert scenario.credentials <= {TOKEN}
-    assert TOKEN not in report
+    assert scenario.credentials <= {CREDENTIAL}
+    assert CREDENTIAL not in report
 
 
 def test_doctor_sends_the_operator_token_to_one_declared_origin_only(
