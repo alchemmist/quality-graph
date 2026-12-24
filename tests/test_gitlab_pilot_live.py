@@ -17,18 +17,17 @@ import argparse
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
+import e2e.gitlab_pilot_live as pilot
 import pytest
 import yaml
 from scripts.gitlab_capability import BLOCKED
 from scripts.gitlab_versions import release
 
-import e2e.gitlab_pilot_live as pilot
-
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from pathlib import Path
 
 ADMIN_TOKEN = "glpat-local-laboratory-admin-secret"  # noqa: S105
 RUNNER_TOKEN = "glrt-local-laboratory-runner-secret"  # noqa: S105
@@ -45,25 +44,28 @@ class Handler(BaseHTTPRequestHandler):
     runner_tags: ClassVar[list[str]] = ["qg-execution"]
     pipeline_status: ClassVar[str] = "success"
     refused_actions: ClassVar[list[str]] = []
+    script: ClassVar[str] = ""
+    cancels: ClassVar[int] = 0
+    retries: ClassVar[int] = 0
 
     def log_message(self, *args: object) -> None:
         """Keep the test output clean."""
 
-    def do_GET(self) -> None:  # noqa: N802 - name fixed by the standard library
+    def do_GET(self) -> None:
         """Serve one read, then let the connection close so no request is ever reused."""
         self._serve("GET")
 
-    def do_POST(self) -> None:  # noqa: N802 - name fixed by the standard library
+    def do_POST(self) -> None:
         """Serve one write, then let the connection close so no request is ever reused."""
         self._serve("POST")
 
-    def do_PUT(self) -> None:  # noqa: N802 - name fixed by the standard library
+    def do_PUT(self) -> None:
         """Serve the update a rerun against a surviving project performs."""
         self.close_connection = True
         self._record("PUT")
         self._send(200, {"key": "PIP_NO_INDEX", "value": "true"})
 
-    def do_DELETE(self) -> None:  # noqa: N802 - name fixed by the standard library
+    def do_DELETE(self) -> None:
         """Serve the disposal of the disposable project."""
         self.close_connection = True
         self._record("DELETE")
@@ -83,11 +85,35 @@ class Handler(BaseHTTPRequestHandler):
         self._record(method)
         self._refuse()
         path = self.path.split("?", 1)[0]
+        if method == "POST":
+            self._read_body()
         for matches, respond in self._reads() if method == "GET" else self._writes():
             if matches(path):
                 respond()
                 return
         self._send(404, {"message": f"unrouted {method} {path}"})
+
+    def _read_body(self) -> dict[str, object]:
+        """
+        Read one request body and remember which scenario asked.
+
+        Every POST is read even where the answer does not need it, because an unread body
+        stays on the socket the next request will be served from. The declared script inside
+        the commit body is also how the stand-in tells the three scenarios apart, which is
+        what lets a long-running script behave long while a short one behaves short.
+        """
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        raw = self.rfile.read(length) if length else b""
+        try:
+            body = json.loads(raw or b"{}")
+        except ValueError:
+            body = {}
+        if self.path.endswith("/repository/commits") and isinstance(body, dict):
+            type(self).script = _declared_script(body)
+        return body if isinstance(body, dict) else {}
 
     def _send(self, status: int, body: object) -> None:
         raw = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -112,10 +138,6 @@ class Handler(BaseHTTPRequestHandler):
         instance rejected rather than letting it become a pipeline claim.
         """
         tokens = list(type(self).refused_actions)
-        if type(self).lint_status != 200:
-            # A configuration the instance rejected at CI Lint never becomes a pipeline, so
-            # the stand-in refuses the merge-request write that would have started one.
-            tokens = [*tokens, "/merge_requests", "/repository/branches"]
         if not any(token in self.path for token in tokens):
             return
         self._send(405, {"message": f"{self.command} {self.path} refused"})
@@ -169,7 +191,20 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, [{"path": "pilot_app.py", "type": "blob"}])
 
     def _jobs(self) -> None:
-        self._send(200, [self._job(11)])
+        self._send(200, self._job_list())
+
+    def _job_list(self) -> list[dict[str, object]]:
+        """
+        List the jobs one pipeline owns, as a runner would leave them.
+
+        A retry keeps the job it replaced, so the retry scenario lists the replaced attempt
+        beside the current one. That is the whole basis on which a native retry can be told
+        apart from a second pipeline, and a stand-in that answered only the newest job would
+        let a harness claim a retry it never saw.
+        """
+        if type(self).retries:
+            return [self._job(11, status="failed"), self._job(12, status="failed")]
+        return [self._job(11, status=self._status())]
 
     def _trace(self) -> None:
         self._send(200, self._trace_text().encode())
@@ -214,9 +249,11 @@ class Handler(BaseHTTPRequestHandler):
         self._send(201, {"key": "PIP_NO_INDEX", "value": "true"})
 
     def _retry(self) -> None:
+        type(self).retries += 1
         self._send(201, self._job(12, status="failed"))
 
     def _cancel(self) -> None:
+        type(self).cancels += 1
         self._send(200, self._pipeline_body("canceled"))
 
     def _runner(self) -> dict[str, object]:
@@ -230,6 +267,21 @@ class Handler(BaseHTTPRequestHandler):
         }
 
     def _pipeline_body(self, status: str | None = None) -> dict[str, object]:
+        """
+        Report one pipeline, progressing the way an instance does while a job runs.
+
+        A long-running script stays ``running`` until it is cancelled, which is the state the
+        cancellation scenario must observe before it may cancel; a script that finishes answers
+        with the recorded status straight away. Without the distinction, a cancellation would
+        either be issued against a finished pipeline or never issued at all.
+        """
+        if status is None and _long_running(type(self).script) and not type(self).cancels:
+            return {**self._progressed(), "status": "running"}
+        if status is None and _fails(type(self).script):
+            return {**self._progressed(), "status": "failed"}
+        return self._progressed(status)
+
+    def _progressed(self, status: str | None = None) -> dict[str, object]:
         return {
             "id": 55,
             "sha": SHA,
@@ -238,11 +290,27 @@ class Handler(BaseHTTPRequestHandler):
             "ref": "qg-pilot",
         }
 
+    def _status(self) -> str:
+        """
+        Answer with the status the declared script would really have reached.
+
+        The cancellation scenario must find a job still executing, and the failure scenario
+        must find one that failed, while the stand-in as a whole keeps answering with whatever
+        status the test asked for. Deriving it from the declared script is what lets all three
+        scenarios be driven by one stand-in without one scenario's answer leaking into another.
+        """
+        script = type(self).script
+        if "sys.exit(1)" in script:
+            return "failed"
+        if "sleep(" in script:
+            return "canceled" if type(self).cancels else "running"
+        return type(self).pipeline_status
+
     def _job(self, job_id: int, status: str | None = None) -> dict[str, object]:
         return {
             "id": job_id,
             "name": "qg:mr:verify",
-            "status": status or type(self).pipeline_status,
+            "status": status or self._status(),
             "stage": "test",
             "tag_list": ["qg-execution"],
             "artifacts_expire_in": "7 days",
@@ -251,10 +319,23 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _trace_text() -> str:
+        """
+        Reproduce what the pilot script leaves in a real trace tail.
+
+        The three properties the harness reads back are all things the declared script or the
+        install wrote: the pinned runtime at its exact version, the offline index it came from
+        and the credential assertion the script performs. A tail that omitted any of them would
+        make the harness report an unproven property, which is the failure direction that matters
+        for evidence a reviewer has to trust.
+        """
         return (
+            "section_start:0:prepare_executor\n"
             f"Installing collected packages: quality-graph-gitlab=={pilot.RUNTIME_VERSION}\n"
             "Successfully installed quality-graph-gitlab\n"
-            "pilot check executed\n$ echo no-write-credential\n"
+            "Using --no-index, finding links at /var/lib/gitlab-runner/wheelhouse\n"
+            "$ python -c 'assert QG_GITLAB_TOKEN not in os.environ'\n"
+            "pilot check executed\n"
+            "section_end:0:script\n"
         )
 
     @staticmethod
@@ -267,6 +348,42 @@ class Handler(BaseHTTPRequestHandler):
         }
 
 
+def _declared_script(body: dict[str, object]) -> str:
+    """
+    Read the script one commit body declares for the pilot node.
+
+    The stand-in has no runner and executes nothing, so the declaration is the only signal it
+    has about how long the job would take, and the harness's own declaration generator is the
+    only place that signal is written.
+    """
+    actions = body.get("actions")
+    files: dict[str, str] = {}
+    if isinstance(actions, list):
+        for action in actions:
+            if isinstance(action, dict) and isinstance(action.get("content"), str):
+                files[str(action.get("file_path"))] = str(action["content"])
+    try:
+        declared = yaml.safe_load(files.get("qg.yaml", ""))
+    except yaml.YAMLError:
+        return ""
+    if not isinstance(declared, dict):
+        return ""
+    for node in declared.get("nodes", {}).get("python", []):
+        if isinstance(node, dict) and node.get("run"):
+            return str(node["run"])
+    return ""
+
+
+def _long_running(script: str) -> bool:
+    """Report whether one declared script stands in for a job a runner is still executing."""
+    return "sleep(" in script
+
+
+def _fails(script: str) -> bool:
+    """Report whether one declared script stands in for a job that exits with a failure."""
+    return "sys.exit(1)" in script
+
+
 @pytest.fixture
 def instance(tmp_path: Path) -> Iterator[tuple[str, Path]]:
     """Serve one laboratory stand-in on loopback with a credential held in a file."""
@@ -275,6 +392,9 @@ def instance(tmp_path: Path) -> Iterator[tuple[str, Path]]:
     Handler.runner_tags = ["qg-execution"]
     Handler.pipeline_status = "success"
     Handler.refused_actions = []
+    Handler.script = ""
+    Handler.cancels = 0
+    Handler.retries = 0
     server = HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     token = tmp_path / "admin-token"
@@ -283,9 +403,7 @@ def instance(tmp_path: Path) -> Iterator[tuple[str, Path]]:
     server.shutdown()
 
 
-def options(
-    instance: tuple[str, Path], tmp_path: Path, **overrides: object
-) -> argparse.Namespace:
+def options(instance: tuple[str, Path], tmp_path: Path, **overrides: object) -> argparse.Namespace:
     """Build one parsed run configuration without ever naming a secret on a command line."""
     origin, token = instance
     values: dict[str, object] = {
@@ -407,11 +525,14 @@ def test_refused_ci_lint_stops_the_scenario(instance: tuple[str, Path], tmp_path
     Handler.lint_status = 400
     document = pilot.run(options(instance, tmp_path))
     assert document["verdict"] == "failed"
-    assert len(document["scenarios"]) == len(pilot.SCENARIOS)
+    assert [item["scenario"] for item in document["scenarios"]] == ["success"]
     assert all(item["passed"] is False for item in document["scenarios"])
-    assert all("refused" in str(item["error"]).lower() for item in document["scenarios"])
+    assert "CI Lint refused the merged configuration" in document["scenarios"][0]["error"]
+    assert "CI Lint refused" in document["failure"]["detail"]
+    # A refused configuration stops the run, so the push flow is never attempted either: a
+    # pilot that carried on to the next flow would report an execution the instance refused.
     assert document.get("push_pipeline") is None
-    assert not any("/pipelines/" in call for call in Handler.calls)
+    assert sum(call.endswith("/ci/lint") for call in Handler.calls) == 1
 
 
 def test_observed_outcomes_are_recorded_from_real_jobs(
@@ -435,9 +556,7 @@ def test_observed_outcomes_are_recorded_from_real_jobs(
     assert document["verdict"] != "passed"
 
 
-def test_incomplete_observation_is_never_a_pass(
-    instance: tuple[str, Path], tmp_path: Path
-) -> None:
+def test_incomplete_observation_is_never_a_pass(instance: tuple[str, Path], tmp_path: Path) -> None:
     """A run that did not observe every expected outcome reports failed, never passed."""
     document = pilot.run(options(instance, tmp_path))
     assert document["verdict"] in {"failed", "incomplete"}
@@ -466,7 +585,7 @@ def test_full_pass_requires_every_scenario_and_a_native_retry() -> None:
     assert pilot.verdict(document) == "passed"
     mutations = (
         (lambda item: item.__setitem__("failure", {"detail": "boom"}), "failed"),
-        (lambda item: item["instance"]["pin_check"].__setitem__("matches_pin", False), "failed"),
+        (lambda item: item["instance"]["pin_check"].__setitem__("matches_pin", "no"), "failed"),
         (lambda item: item["scenarios"].pop(), "incomplete"),
         (lambda item: item["scenarios"][1].__setitem__("retries_observed", 0), "failed"),
         (lambda item: item["publisher_preflight"].__setitem__("verdict", "PASS"), "failed"),
@@ -514,14 +633,18 @@ def test_run_requires_the_pilot_pair() -> None:
 
 def test_client_rejects_an_unreadable_credential(tmp_path: Path) -> None:
     """A missing or empty credential names its path and never a value."""
-    with pilot.PilotClient(pilot.SERVER, tmp_path / "absent") as client:
-        with pytest.raises(pilot.PilotError, match="absent"):
-            _ = client.token
+    with (
+        pilot.PilotClient(pilot.SERVER, tmp_path / "absent") as client,
+        pytest.raises(pilot.PilotError, match="absent"),
+    ):
+        _ = client.token
     empty = tmp_path / "empty"
     empty.write_text("")
-    with pilot.PilotClient(pilot.SERVER, empty) as client:
-        with pytest.raises(pilot.PilotError, match="empty"):
-            _ = client.token
+    with (
+        pilot.PilotClient(pilot.SERVER, empty) as client,
+        pytest.raises(pilot.PilotError, match="empty"),
+    ):
+        _ = client.token
 
 
 def test_failure_report_classifies_without_inventing_a_pass() -> None:
