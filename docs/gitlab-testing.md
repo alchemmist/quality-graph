@@ -141,6 +141,12 @@ Reporter account, separate execution/protected runners, protected publication
 variables and job/MR/comment webhooks. Only bootstrap uses the administrator token.
 Publisher jobs use the dedicated scoped account.
 
+The 16.11 execution-only pilot is seeded without any of that publication scaffolding:
+no publisher account or token, no protected runner, no publication variable, no webhook
+and no instance-wide webhook setting. Its runner registers through the legacy
+registration-token endpoint because that CE predates the current runner-creation API,
+so the publisher preflight is expected to report BLOCKED on that pin.
+
 `gitlab-wheels` builds and checks distributions, prepares Linux dependency wheels
 and serves the candidate wheelhouse inside the private network. Real jobs use
 `PIP_NO_INDEX=true`; they cannot accidentally load an older same-version core from
