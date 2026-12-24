@@ -344,8 +344,9 @@ class ProbeClient:
 class LabClient:
     """Seed disposable projects through the real GitLab REST interface."""
 
-    def __init__(self) -> None:
-        """Load the lab-only bootstrap credential."""
+    def __init__(self, pinned: GitLabRelease) -> None:
+        """Load the lab-only bootstrap credential and remember which API dialect to speak."""
+        self.pinned = pinned
         self.client = httpx.Client(
             base_url=f"{active_server()}/api/v4",
             headers={"PRIVATE-TOKEN": (STATE / "admin-token").read_text().strip()},
@@ -419,21 +420,49 @@ class LabClient:
         )
 
     def runner(self, project: int, name: str, *, protected: bool) -> None:
-        """Register an isolated Docker executor for exactly one project."""
+        """
+        Register an isolated Docker executor for exactly one project.
+
+        Releases recorded before the current runner-creation API (``POST /user/runners``
+        with ``access_level``) register through the legacy ``POST /runners`` endpoint
+        with the project registration token, because that is the registration path the
+        pinned CE documents. Both paths write the same isolated, project-scoped
+        executor configuration; only the request dialect differs.
+        """
         path = STATE / f"{name}.toml"
         if not path.exists():
-            result = self.request(
-                "POST",
-                "/user/runners",
-                {
-                    "runner_type": "project_type",
-                    "project_id": project,
-                    "description": name,
-                    "tag_list": [name],
-                    "run_untagged": False,
-                    "access_level": "ref_protected" if protected else "not_protected",
-                },
-            )
+            if self.pinned.legacy_runner_registration:
+                details = self.request("GET", f"/projects/{project}")
+                registration_token = (
+                    details.get("runners_token") if isinstance(details, dict) else None
+                )
+                if not isinstance(registration_token, str) or not registration_token:
+                    message = "GitLab did not return the project runner registration token"
+                    raise TypeError(message)
+                result = self.request(
+                    "POST",
+                    "/runners",
+                    {
+                        "token": registration_token,
+                        "description": name,
+                        "tag_list": name,
+                        "run_untagged": False,
+                        "locked": False,
+                    },
+                )
+            else:
+                result = self.request(
+                    "POST",
+                    "/user/runners",
+                    {
+                        "runner_type": "project_type",
+                        "project_id": project,
+                        "description": name,
+                        "tag_list": [name],
+                        "run_untagged": False,
+                        "access_level": "ref_protected" if protected else "not_protected",
+                    },
+                )
             token = result.get("token") if isinstance(result, dict) else None
             if not isinstance(token, str):
                 message = "GitLab did not return a runner authentication token"
@@ -647,9 +676,16 @@ def seed() -> None:
 
     The seeded project identities are recorded together with the active CE and Runner
     pair, so results collected against one minor can never be attributed to another.
+    A pair recorded as an execution-only pilot (``GitLabRelease.execution_only_seed``)
+    seeds exactly what real execution success, failure and retry needs on that old CE:
+    no publisher credential, no trigger, no webhook, no project publication settings and
+    no instance-wide webhook setting, because acknowledging publication on an instance
+    that documents neither job-token read is not a capability anyone can qualify. The
+    publisher preflight is therefore expected to report BLOCKED on such a pin.
     """
+    pinned = release(_active_series())
     sys.stdout.write(compose("exec", "-T", "gitlab", "gitlab-rails", "runner", BOOTSTRAP).decode())
-    client = LabClient()
+    client = LabClient(pinned)
     try:
         group = client.group("qg-lab")
         team = client.group("team", group)
@@ -662,8 +698,11 @@ def seed() -> None:
             "publisher": publisher,
         }
         client.runner(consumer, "qg-execution", protected=False)
-        client.runner(publisher, "qg-publisher", protected=True)
-        values["publisher_user"] = seed_runtime(client, consumer, publisher)
+        if pinned.execution_only_seed:
+            values["publisher_user"] = None
+        else:
+            client.runner(publisher, "qg-publisher", protected=True)
+            values["publisher_user"] = seed_runtime(client, consumer, publisher)
         values.update(_probe_namespace(client, team))
         values["pin"] = active_pin()
         write_state(STATE / "projects.json", values)
@@ -683,6 +722,7 @@ def seed_runtime(client: LabClient, consumer: int, publisher: int) -> int:
         "PUT",
         f"/projects/{publisher}",
         {
+            # A modern project setting; only ever addressed on a publication-qualified pair.
             "ci_pipeline_variables_minimum_override_role": "no_one_allowed",
         },
     )

@@ -46,6 +46,15 @@ class GitLabRelease:
     note: str
     lab_ce_digest: str = ""
     lab_runner_digest: str = ""
+    # An execution-only pilot seeds client execution and nothing else. The pair predates
+    # job-token reads the acknowledgement gate needs, so publication on that instance can
+    # only ever report BLOCKED and must not receive credentials, hooks or publication
+    # settings that imply a qualification nobody recorded.
+    execution_only_seed: bool = False
+    # The legacy registration-token endpoint is the registration path such a CE documents;
+    # the current runner-creation API attributes (``runner_type``, ``access_level``) come
+    # from later minors.
+    legacy_runner_registration: bool = False
 
     @property
     def ce_reference(self) -> str:
@@ -108,6 +117,8 @@ RELEASES: tuple[GitLabRelease, ...] = (
             "patch with the exact patch the pilot instance runs before recording results; "
             "16.11 is out of security support and must not host untrusted workloads."
         ),
+        execution_only_seed=True,
+        legacy_runner_registration=True,
     ),
     GitLabRelease(
         series=PROBE_NEGATIVE_SERIES,
@@ -300,6 +311,9 @@ def _validate_release(pinned: GitLabRelease) -> None:
         if digest and not DIGEST_PATTERN.fullmatch(digest):
             message = f"{pinned.ce_version} records an unusable laboratory digest"
             raise ValueError(message)
+    if pinned.execution_only_seed and pinned.published_job_token_reads:
+        message = f"{pinned.ce_version} cannot seed publication and stay execution-only"
+        raise ValueError(message)
 
 
 def _validate_profiles() -> None:

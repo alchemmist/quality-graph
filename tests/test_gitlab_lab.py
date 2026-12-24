@@ -10,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -440,3 +441,191 @@ def test_every_recorded_pair_derives_its_own_loopback_port() -> None:
 
     assert len(set(ports)) == len(ports)
     assert lab.resolve_port(release("19.3"), None) == lab.DEFAULT_PORT
+
+
+REGISTRATION_TOKEN = "glrt-project-registration-token"  # noqa: S105
+
+
+class SeedHandler(BaseHTTPRequestHandler):
+    """Answer the reads and writes a seed performs and record every request it carried."""
+
+    protocol_version = "HTTP/1.1"
+    requests: ClassVar[list[dict[str, object]]] = []
+    identities: ClassVar[Iterator[int]]
+
+    def log_message(self, *args: object) -> None:
+        """Keep the test output clean."""
+
+    def do_GET(self) -> None:
+        """Serve one seeding read."""
+        self._handle("GET")
+
+    def do_POST(self) -> None:
+        """Serve one seeding write."""
+        self._handle("POST")
+
+    def do_PUT(self) -> None:
+        """Serve one seeding update."""
+        self._handle("PUT")
+
+    @classmethod
+    def next_identity(cls) -> int:
+        """Issue one resource identity, so later seeds can address what earlier ones created."""
+        return next(cls.identities)
+
+    def _handle(self, method: str) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        body: object = json.loads(self.rfile.read(length)) if length else None
+        path = self.path.split("?", 1)[0].removeprefix("/api/v4")
+        type(self).requests.append({"method": method, "path": path, "body": body})
+        if method == "GET" and re.fullmatch(r"/projects/[0-9]+", path):
+            # The one project detail read the legacy runner registration depends on.
+            self._send(
+                200, {"id": int(path.rsplit("/", 1)[1]), "runners_token": REGISTRATION_TOKEN}
+            )
+        elif method == "POST" and path in {"/runners", "/user/runners"}:
+            self._send(201, {"id": self.next_identity(), "token": "glrt-runner-token"})
+        elif method == "POST":
+            identity = {"id": self.next_identity()}
+            if "personal_access_tokens" in path:
+                identity["token"] = "glpat-seeded-token"  # noqa: S105
+            if "triggers" in path:
+                identity["token"] = "glptt-trigger-token"  # noqa: S105
+            self._send(201, identity)
+        else:
+            self._send(200, {})
+
+    def _send(self, status: int, body: object) -> None:
+        raw = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+SEED_COMPOSE: list[tuple[str, ...]] = []
+
+
+@pytest.fixture
+def seed_laboratory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[Path, HTTPServer]]:
+    """Serve one seedable API on a loopback port over a private state directory."""
+    SeedHandler.requests = []
+    SeedHandler.identities = iter(range(100, 200))
+    SEED_COMPOSE.clear()
+    server = HTTPServer(("127.0.0.1", 0), SeedHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(lab, "STATE", tmp_path)
+    monkeypatch.setattr(lab, "active_port", lambda: server.server_address[1])
+    monkeypatch.setattr(lab, "compose", lambda *arguments: SEED_COMPOSE.append(arguments) or b"")
+    yield tmp_path, server
+    server.shutdown()
+
+
+def pin_for_seeding(tmp_path: Path, series: str) -> None:
+    """Pin one series and provide the admin credential a seed reads."""
+    lab.write_state(
+        tmp_path / "pin.json",
+        {"series": series, "ce_version": series + ".0", "runner_version": series + ".0"},
+    )
+    (tmp_path / "admin-token").write_text(ADMIN_TOKEN)
+
+
+def seeding(method: str, fragment: str) -> list[dict[str, object]]:
+    """Return the recorded seed requests of one method whose path carries one fragment."""
+    return [
+        entry
+        for entry in SeedHandler.requests
+        if entry["method"] == method and fragment in str(entry["path"])
+    ]
+
+
+def test_an_execution_only_pilot_seed_creates_no_publisher_access_or_modern_setting(
+    seed_laboratory: tuple[Path, HTTPServer],
+) -> None:
+    """The 16.11 pilot seed stays execution-only: no credential, hook, member or setting."""
+    tmp_path, _ = seed_laboratory
+    pin_for_seeding(tmp_path, "16.11")
+
+    lab.seed()
+
+    for forbidden in (
+        "/users",
+        "personal_access_tokens",
+        "/triggers",
+        "/hooks",
+        "/variables",
+        "application/settings",
+        "/members",
+    ):
+        assert not seeding("POST", forbidden), forbidden
+        assert not seeding("PUT", forbidden), forbidden
+    assert seeding("PUT", "") == []
+    assert not (tmp_path / "qg-publisher.toml").is_file()
+    assert not any("publisher-runner" in " ".join(call) for call in SEED_COMPOSE)
+    records = json.loads((tmp_path / "projects.json").read_text())
+    assert records["publisher_user"] is None
+    assert (tmp_path / "qg-execution.toml").is_file()
+
+
+def test_an_execution_only_pilot_registers_its_runner_through_the_legacy_registration_api(
+    seed_laboratory: tuple[Path, HTTPServer],
+) -> None:
+    """16.11 documents the registration-token dialect, so the seed must speak that one."""
+    tmp_path, _ = seed_laboratory
+    pin_for_seeding(tmp_path, "16.11")
+
+    lab.seed()
+
+    assert not seeding("POST", "/user/runners")
+    registration = seeding("POST", "/runners")
+    assert len(registration) == 1
+    body = registration[0]["body"]
+    assert isinstance(body, dict)
+    assert body["token"] == REGISTRATION_TOKEN
+    assert "access_level" not in body
+    assert "runner_type" not in body
+    assert seeding("GET", "/projects/")
+
+
+def test_a_publication_release_still_seeds_the_full_publisher_runtime(
+    seed_laboratory: tuple[Path, HTTPServer],
+) -> None:
+    """Only the pilot trims the seed; a maintained pair keeps its qualified publication path."""
+    tmp_path, _ = seed_laboratory
+    pin_for_seeding(tmp_path, "19.4")
+
+    lab.seed()
+
+    assert seeding("POST", "personal_access_tokens")
+    assert seeding("POST", "/triggers")
+    assert seeding("POST", "/hooks")
+    assert seeding("PUT", "application/settings")
+    records = json.loads((tmp_path / "projects.json").read_text())
+    assert isinstance(records["publisher_user"], int)
+
+
+def test_a_modern_release_registers_its_runners_through_the_current_api(
+    seed_laboratory: tuple[Path, HTTPServer],
+) -> None:
+    """A release that documents the current runner-creation API must not be downgraded."""
+    tmp_path, _ = seed_laboratory
+    pin_for_seeding(tmp_path, "19.4")
+
+    lab.seed()
+
+    assert not [entry for entry in seeding("POST", "/runners") if entry["path"] == "/runners"]
+    registrations = seeding("POST", "/user/runners")
+    assert len(registrations) == 2
+    assert all(
+        isinstance(entry["body"], dict)
+        and entry["body"].get("runner_type") == "project_type"
+        and isinstance(entry["body"].get("project_id"), int)
+        for entry in registrations
+    )
+    assert {str(entry["body"].get("access_level")) for entry in registrations} == {
+        "ref_protected",
+        "not_protected",
+    }

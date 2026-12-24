@@ -12,6 +12,8 @@ from scripts.gitlab_versions import (
     SERIES_PATTERN,
     TARGET_SERIES,
     VERSION_PATTERN,
+    GitLabRelease,
+    _validate_release,
     ce_image,
     profile,
     profile_releases,
@@ -152,3 +154,31 @@ def test_series_and_version_patterns_reject_separator_lookalikes() -> None:
     assert not VERSION_PATTERN.fullmatch("18x3y0")
     assert SERIES_PATTERN.fullmatch("16.11")
     assert VERSION_PATTERN.fullmatch("18.3.0")
+
+
+def test_the_pilot_pair_is_recorded_as_execution_only_with_legacy_registration() -> None:
+    # LAB-01: the 16.11 pilot seeds execution and nothing else, and registers its runner
+    # through the registration path that CE documents, so the seed cannot quietly assume
+    # a newer API on an instance that predates it.
+    assert release(PILOT_SERIES).execution_only_seed is True
+    assert release(PILOT_SERIES).legacy_runner_registration is True
+    for pinned in releases():
+        if pinned.series != PILOT_SERIES:
+            assert pinned.execution_only_seed is False
+            assert pinned.legacy_runner_registration is False
+
+
+def test_a_release_cannot_seed_publication_and_stay_execution_only() -> None:
+    contradiction = GitLabRelease(
+        series="19.9",
+        ce_version="19.9.0",
+        runner_version="19.9.0",
+        ce_tag="v19.9.0-ce",
+        runner_tag="v19.9.0",
+        job_token_mr_read=True,
+        job_token_notes_read=True,
+        note="contradiction for validation",
+        execution_only_seed=True,
+    )
+    with pytest.raises(ValueError, match="cannot seed publication and stay execution-only"):
+        _validate_release(contradiction)
