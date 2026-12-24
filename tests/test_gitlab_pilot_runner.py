@@ -13,12 +13,16 @@ import importlib
 import json
 import tomllib
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 import scripts.gitlab_pilot_runner as pilot
 import yaml
 from scripts.gitlab_compose import load_document
 from scripts.gitlab_versions import CE_REPOSITORY, RUNNER_REPOSITORY, release
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 DIGESTS = {
@@ -319,3 +323,28 @@ def test_default_pilot_state_lives_inside_the_ignored_lab_state_directory() -> N
         assert gitignore_covers(fresh.STATE.name)
     finally:
         importlib.reload(pilot)
+
+
+def test_pilot_wheels_downloads_the_target_only_requirements(
+    tmp_path: Path, pilot_state: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pilot pip download carries the target-only wheelhouse requirements."""
+    wheel = tmp_path / "candidate.whl"
+    wheel.touch()
+    monkeypatch.setattr(pilot, "_working_tree_wheels", lambda _package: (wheel,))
+    downloads: list[list[str]] = []
+
+    def record(arguments: Sequence[str], _data: bytes | None = None) -> bytes:
+        downloads.append(list(arguments))
+        return b""
+
+    def ignore(*_arguments: str) -> bytes:
+        return b""
+
+    monkeypatch.setattr(pilot, "run", record)
+    monkeypatch.setattr(pilot, "compose", ignore)
+    pilot.wheels()
+    assert len(downloads) == 1
+    (download,) = downloads
+    assert "typing_extensions>=4.16" in download
+    assert (pilot_state["WHEELHOUSE"] / "candidate.whl").is_file()
