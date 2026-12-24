@@ -43,6 +43,14 @@ provider:
 Changing `runtime.upload-artifact-action` changes the graph digest and regenerates both execution
 workflows. The publisher workflow does not execute the upload action.
 
+## GitHub command queue
+
+Both publishers serialize commands per pull request. GitHub Actions `queue: max` allows up to
+100 waiting jobs instead of replacing the previous pending command. Comments without `/qg` skip
+this job. The publisher still parses the complete comment and checks permissions. Regenerate
+and merge the publisher into the default branch to enable the queue. Updating only the action
+revision does not change concurrency.
+
 ## GitHub reruns
 
 GitHub emits `workflow_run.requested` only for the first attempt. The default publisher watches
