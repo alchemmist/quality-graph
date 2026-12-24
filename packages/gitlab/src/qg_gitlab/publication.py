@@ -9,7 +9,10 @@ import re
 import sys
 import urllib.parse
 from dataclasses import dataclass
+from time import monotonic
 from typing import TYPE_CHECKING
+
+import httpx
 
 from qg_gitlab.admission import BOOTSTRAP_KEY, Expectation, NodeEvidence, admit
 from qg_gitlab.api import GitLabError, HttpGitLab, integer, object_value, string
@@ -33,17 +36,31 @@ STATUS_NAME = "Quality Graph"
 MAINTAINER_ACCESS = 40
 OWNER_ACCESS = 50
 DEVELOPER_ACCESS = 30
+RECONCILE_ERRORS = (GitLabError, OSError, TypeError, ValueError, httpx.HTTPError)
 
 
 @dataclass(frozen=True)
 class Publication:
-    """Report one reconciled merge-request outcome."""
+    """Report one reconciled merge-request outcome and its secret-free timings."""
 
     project: int
     merge_request: int
     pipeline: int
     state: str
     changed: bool
+    timings: tuple[tuple[str, float], ...] = ()
+
+
+@dataclass(frozen=True)
+class ProjectReconciliation:
+    """Report one allowed project's reconcile totals and scan duration."""
+
+    project: int
+    scanned: int
+    published: int
+    skipped: int
+    failed: int
+    seconds: float
 
 
 def _notes(api: HttpGitLab, project: int, mr: int) -> tuple[dict[str, JsonValue], ...]:
@@ -331,6 +348,17 @@ def _summary(
     return "\n".join(lines)[:900_000]
 
 
+def _current(value: Mapping[str, JsonValue], expected: Expectation) -> bool:
+    """Check one merge-request snapshot still matches the reconciled execution."""
+    head = value.get("head_pipeline")
+    return (
+        value.get("state") == "opened"
+        and value.get("sha") == expected.head_sha
+        and isinstance(head, dict)
+        and head.get("id") == expected.pipeline_id
+    )
+
+
 def _still_current(api: HttpGitLab, expected: Expectation) -> bool:
     mr = object_value(
         api.request(
@@ -338,13 +366,7 @@ def _still_current(api: HttpGitLab, expected: Expectation) -> bool:
         ),
         "merge request",
     )
-    head = mr.get("head_pipeline")
-    return (
-        mr.get("state") == "opened"
-        and mr.get("sha") == expected.head_sha
-        and isinstance(head, dict)
-        and head.get("id") == expected.pipeline_id
-    )
+    return _current(mr, expected)
 
 
 def _status_identity(value: Mapping[str, JsonValue], expected: Expectation, bot: int) -> bool:
@@ -438,6 +460,13 @@ def _labels(
     if not selected:
         return
     project = expected.target_project_id
+    mr = object_value(
+        api.request("GET", f"/projects/{project}/merge_requests/{expected.merge_request}"),
+        "merge request",
+    )
+    # Labels describe the reconciled snapshot; never apply them to a newer head.
+    if not _current(mr, expected):
+        return
     existing = {
         label.get("name")
         for label in api.pages(f"/projects/{project}/labels")
@@ -450,10 +479,6 @@ def _labels(
                 f"/projects/{project}/labels",
                 {"name": name, "color": f"#{spec.color}", "description": spec.description},
             )
-    mr = object_value(
-        api.request("GET", f"/projects/{project}/merge_requests/{expected.merge_request}"),
-        "merge request",
-    )
     current = mr.get("labels", [])
     if not isinstance(current, list):
         message = "GitLab labels must be an array"
@@ -528,11 +553,21 @@ def expectation(api: HttpGitLab, project: int, mr_id: int) -> Expectation | None
     return None
 
 
+def _phase(phases: list[tuple[str, float]], name: str, since: float) -> float:
+    """Record one secret-free reconcile phase duration for capacity metrics."""
+    now = monotonic()
+    phases.append((name, now - since))
+    return now
+
+
 def publish_merge_request(api: HttpGitLab, project: int, mr_id: int) -> Publication | None:
     """Publish one current MR snapshot after authenticating all evidence and commands."""
+    started = monotonic()
     expected = expectation(api, project, mr_id)
     if expected is None:
         return None
+    phases: list[tuple[str, float]] = []
+    current = _phase(phases, "expectation", started)
     bot = integer(
         object_value(api.request("GET", "/user"), "publisher user").get("id"), "publisher user ID"
     )
@@ -543,52 +578,112 @@ def publish_merge_request(api: HttpGitLab, project: int, mr_id: int) -> Publicat
     evidence = admit(api, expected)
     if not _still_current(api, expected):
         return None
+    current = _phase(phases, "admission", current)
     approvals = _commands(api, expected, evidence, bot, notes)
     admitted = {key: item.result for key, item in evidence.items() if item.result is not None}
     effective = effective_graph(expected.graph, admitted, approvals)
     state = _state(expected.graph, evidence, effective.results)
     if not _still_current(api, expected):
         return None
+    current = _phase(phases, "commands", current)
     changed = _status(api, expected, state, bot)
     if not _still_current(api, expected):
         return None
+    current = _phase(phases, "status", current)
+    # Decide the summary upsert against freshly read notes so a concurrent
+    # publisher's managed summary is updated instead of duplicated.
+    notes = _notes(api, project, mr_id)
     changed = (
         _upsert(api, expected, _summary(expected, evidence, effective.results, state), notes, bot)
         or changed
     )
+    current = _phase(phases, "note", current)
     _labels(api, expected, effective.results, state)
-    return Publication(project, mr_id, expected.pipeline_id, state, changed)
+    current = _phase(phases, "labels", current)
+    phases.append(("seconds", current - started))
+    return Publication(project, mr_id, expected.pipeline_id, state, changed, tuple(phases))
+
+
+def _required(name: str) -> str:
+    """Require one configured environment value without echoing its content."""
+    value = os.environ.get(name)
+    if not value:
+        message = f"{name} must be set for GitLab publication"
+        raise ValueError(message)
+    return value
+
+
+def _reconcile_project(api: HttpGitLab, project_id: int) -> ProjectReconciliation:
+    """Reconcile every open MR of one project without aborting sibling projects."""
+    started = monotonic()
+    published = skipped = failed = 0
+    try:
+        merge_requests = tuple(api.pages(f"/projects/{project_id}/merge_requests?state=opened"))
+    except RECONCILE_ERRORS as error:
+        sys.stderr.write(f"GitLab project scan failed: project={project_id} error={error}\n")
+        return ProjectReconciliation(project_id, 0, 0, 0, 1, monotonic() - started)
+    for merge_request in merge_requests:
+        try:
+            mr_id = integer(merge_request.get("iid"), "MR IID")
+        except (TypeError, ValueError) as error:
+            failed += 1
+            sys.stderr.write(f"GitLab publication failed: project={project_id} error={error}\n")
+            continue
+        try:
+            outcome = publish_merge_request(api, project_id, mr_id)
+        except RECONCILE_ERRORS as error:
+            failed += 1
+            sys.stderr.write(
+                f"GitLab publication failed: project={project_id} mr={mr_id} error={error}\n"
+            )
+            continue
+        if outcome is None:
+            skipped += 1
+            continue
+        published += 1
+        parts = [
+            f"project={outcome.project}",
+            f"mr={outcome.merge_request}",
+            f"pipeline={outcome.pipeline}",
+            f"state={outcome.state}",
+        ]
+        parts.extend(f"{name}={duration:.3f}" for name, duration in outcome.timings)
+        sys.stdout.write(" ".join(parts) + "\n")
+    seconds = monotonic() - started
+    sys.stdout.write(
+        f"project={project_id} scanned={len(merge_requests)} published={published} "
+        f"skipped={skipped} failed={failed} seconds={seconds:.3f}\n"
+    )
+    return ProjectReconciliation(
+        project_id, len(merge_requests), published, skipped, failed, seconds
+    )
 
 
 def publish_from_environment() -> int:
     """Reconcile only projects explicitly allowed by trusted publisher configuration."""
-    projects = json.loads(os.environ["QG_GITLAB_PROJECTS"])
+    projects = json.loads(_required("QG_GITLAB_PROJECTS"))
     if not isinstance(projects, list) or not projects:
         message = "QG_GITLAB_PROJECTS must be a nonempty array of project IDs"
         raise ValueError(message)
-    failures = 0
     server = os.environ.get("QG_GITLAB_SERVER_URL", os.environ.get("CI_SERVER_URL", ""))
     endpoint = os.environ.get("QG_GITLAB_API_URL")
     if endpoint is None and "QG_GITLAB_SERVER_URL" not in os.environ:
         endpoint = os.environ.get("CI_API_V4_URL")
+    started = monotonic()
+    reports: list[ProjectReconciliation] = []
     with HttpGitLab(
         server,
-        os.environ["QG_GITLAB_TOKEN"],
+        _required("QG_GITLAB_TOKEN"),
         api_url=endpoint,
     ) as api:
         for project in projects:
             project_id = integer(project, "allowed project ID")
-            for mr in api.pages(f"/projects/{project_id}/merge_requests?state=opened"):
-                try:
-                    outcome = publish_merge_request(
-                        api, project_id, integer(mr.get("iid"), "MR IID")
-                    )
-                    if outcome is not None:
-                        sys.stdout.write(
-                            f"project={outcome.project} mr={outcome.merge_request} "
-                            f"pipeline={outcome.pipeline} state={outcome.state}\n"
-                        )
-                except (GitLabError, OSError, TypeError, ValueError) as error:
-                    failures += 1
-                    sys.stderr.write(f"GitLab publication failed: {error}\n")
-    return int(failures != 0)
+            reports.append(_reconcile_project(api, project_id))
+    sys.stdout.write(
+        f"projects={len(reports)} "
+        f"published={sum(report.published for report in reports)} "
+        f"skipped={sum(report.skipped for report in reports)} "
+        f"failed={sum(report.failed for report in reports)} "
+        f"seconds={monotonic() - started:.3f}\n"
+    )
+    return int(any(report.failed for report in reports))
