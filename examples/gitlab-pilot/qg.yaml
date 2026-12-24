@@ -34,9 +34,15 @@ operations:
     run: python -m unittest discover -s tests -v
   coverage:
     title: Coverage report
-    run: python -m unittest discover -s tests -v
-    after-script:
-      - python -m compose_down --project-name "qg-${CI_JOB_ID}" || true
+    run: |
+      set -eu
+      python -m pip install coverage==7.8.0
+      status=0
+      python -m coverage run --source=pilot_app -m unittest discover -s tests -v || status=$?
+      mkdir -p coverage/json
+      python -m coverage json -o coverage/json/summary.json
+      python -m coverage html -d coverage/report
+      exit "$status"
     artifacts:
       paths:
         - coverage/json/summary.json
@@ -44,9 +50,9 @@ operations:
   e2e:
     title: Browser end to end
     profile: browser
-    run: python -m pytest_pilot
+    run: sh browser.sh
     after-script:
-      - python -m compose_down --project-name "qg-${CI_JOB_ID}" || true
+      - docker compose -p "qg-${CI_JOB_ID}" down -v --remove-orphans
     artifacts:
       paths:
         - playwright/report/index.html

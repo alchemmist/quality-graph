@@ -46,8 +46,6 @@ qg:review:coverage:
   interruptible: true
   needs:
   - qg:review:check
-  after_script:
-  - python -m compose_down --project-name "qg-${CI_JOB_ID}" || true
   timeout: 10 minutes
 qg:review:e2e:
   stage: test
@@ -77,7 +75,7 @@ qg:review:e2e:
   - name: docker:27.5.1-dind
     alias: docker
   after_script:
-  - python -m compose_down --project-name "qg-${CI_JOB_ID}" || true
+  - docker compose -p "qg-${CI_JOB_ID}" down -v --remove-orphans
   timeout: 20 minutes
   variables:
     DOCKER_HOST: tcp://docker:2376
@@ -127,8 +125,6 @@ qg:main:coverage:
     - coverage/report
     expire_in: 7 days
   interruptible: true
-  after_script:
-  - python -m compose_down --project-name "qg-${CI_JOB_ID}" || true
   timeout: 10 minutes
 qg:main:e2e:
   stage: test
@@ -156,7 +152,7 @@ qg:main:e2e:
   - name: docker:27.5.1-dind
     alias: docker
   after_script:
-  - python -m compose_down --project-name "qg-${CI_JOB_ID}" || true
+  - docker compose -p "qg-${CI_JOB_ID}" down -v --remove-orphans
   timeout: 20 minutes
   variables:
     DOCKER_HOST: tcp://docker:2376
