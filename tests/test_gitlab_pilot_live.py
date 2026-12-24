@@ -32,8 +32,8 @@ if TYPE_CHECKING:
 
     from quality_graph_core.result import JsonValue
 
-ADMIN_TOKEN = f"glpat-local-laboratory-admin-{secrets.token_hex(16)}"
-RUNNER_TOKEN = f"glrt-local-laboratory-runner-{secrets.token_hex(16)}"
+ADMIN_TOKEN = f"glpat-{secrets.token_hex(16)}"
+RUNNER_TOKEN = f"glrt-{secrets.token_hex(16)}"
 PROJECT = 101
 SHA = "0" * 40
 
