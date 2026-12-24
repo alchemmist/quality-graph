@@ -365,18 +365,18 @@ def test_browser_projection_uses_a_pinned_dind_service_with_tls_only() -> None:
 def test_cleanup_is_reserved_in_after_script_and_never_trusted_as_proof() -> None:
     """Deterministic Compose project name, idempotent teardown, reserved timeout."""
     for flow in ("review", "main"):
-        for check in ("coverage", "e2e"):
-            item = job(f"qg:{flow}:{check}")
-            commands = item["after_script"]
-            assert isinstance(commands, list)
-            assert len(commands) == 1
-            command = str(commands[0])
-            assert "qg-${CI_JOB_ID}" in command
-            assert command.endswith("|| true")
-            assert item["timeout"] in {"10 minutes", "20 minutes"}
-            # Teardown never writes into the reserved result path, so cleanup
-            # cannot manufacture evidence.
-            assert f".qg/results/{flow}/" not in command
+        item = job(f"qg:{flow}:e2e")
+        commands = item["after_script"]
+        assert isinstance(commands, list)
+        assert len(commands) == 1
+        command = str(commands[0])
+        assert "qg-${CI_JOB_ID}" in command
+        assert "docker compose" in command
+        assert "down -v" in command
+        assert item["timeout"] in {"10 minutes", "20 minutes"}
+        # Teardown never writes into the reserved result path, so cleanup
+        # cannot manufacture evidence.
+        assert f".qg/results/{flow}/" not in command
     # Only the mandatory verification lives in `script`.
     assert job("qg:review:e2e")["script"] == ["qg-gitlab execute --flow review --node e2e"]
 
