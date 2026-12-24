@@ -149,6 +149,7 @@ only_mutate = [
   "packages/python/src/qg_python/triple_quotes.py",
 ]
 also_copy = [
+  "e2e",
   "tools/adopter-discovery",
   ".github",
   "apps",
