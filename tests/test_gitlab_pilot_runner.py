@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
-RECORDED_REGISTRATION = "glrt-pilot-registration-token"
+RECORDED_REGISTRATION = "offline-pilot-registration"
 DIGESTS = {
     CE_REPOSITORY: f"sha256:{'a' * 64}",
     RUNNER_REPOSITORY: f"sha256:{'b' * 64}",
@@ -148,7 +148,7 @@ def test_verification_rejects_a_dind_without_tls_or_privilege() -> None:
 
 def test_runner_configuration_reaches_only_the_isolated_tls_daemon() -> None:
     """The pilot runner config names the DinD TLS endpoint, never a socket."""
-    configuration = pilot.runner_config("glrt-pilot-registration-token", "qg-pilot-runner")
+    configuration = pilot.runner_config("offline-pilot-registration", "qg-pilot-runner")
     assert "[[runners]]" in configuration
     assert 'url = "http://gitlab:8929"' in configuration
     assert f'host = "tcp://{pilot.DIND_SERVICE}:2376"' in configuration
@@ -164,7 +164,7 @@ def test_runner_configuration_reaches_only_the_isolated_tls_daemon() -> None:
 
 def test_runner_privilege_is_set_where_runner_16_11_reads_it() -> None:
     """The 16.11 Runner only honours ``privileged`` inside ``[runners.docker]``."""
-    configuration = pilot.runner_config("glrt-pilot-registration-token", "qg-pilot-runner")
+    configuration = pilot.runner_config("offline-pilot-registration", "qg-pilot-runner")
     parsed = tomllib.loads(configuration)
     (runner,) = parsed["runners"]
     docker_options = runner["docker"]
@@ -192,10 +192,10 @@ def test_runner_configuration_requires_a_real_token_and_stays_private(
     pilot.pin("16.11", DIGESTS)
     with pytest.raises(pilot.PilotRenderError, match="registration token"):
         pilot.runner_config("", "qg-pilot-runner")
-    written = pilot.write_runner_config("glrt-pilot-registration-token", "qg-pilot-runner")
+    written = pilot.write_runner_config("offline-pilot-registration", "qg-pilot-runner")
     assert written == pilot_state["RUNNER_CONFIG"]
     text = written.read_text()
-    assert "glrt-pilot-registration-token" in text
+    assert "offline-pilot-registration" in text
     mode = written.stat().st_mode & 0o777
     owner_only = 0o600
     assert mode == owner_only, oct(mode)
@@ -270,7 +270,7 @@ def test_container_operations_reverify_the_definition_and_fail_closed(
 def _private_token_file(state: dict[str, Path], permissions: int) -> Path:
     token_file = state["PILOT"] / "runner-token"
     token_file.parent.mkdir(parents=True, exist_ok=True)
-    token_file.write_text("glrt-pilot-registration-token\n")
+    token_file.write_text("offline-pilot-registration\n")
     token_file.chmod(permissions)
     return token_file
 
@@ -282,9 +282,9 @@ def test_config_operation_hydrates_from_a_private_token_file(
     source = _private_token_file(pilot_state, 0o600)
     assert pilot.main(["config", "--token-file", str(source)]) == 0
     written = (pilot_state["RUNNER_CONFIG"]).read_text()
-    assert "glrt-pilot-registration-token" in written
+    assert "offline-pilot-registration" in written
     recorded = capsys.readouterr().out
-    assert "glrt-pilot-registration-token" not in recorded
+    assert "offline-pilot-registration" not in recorded
     assert "Runner configuration:" in recorded
 
 
