@@ -353,9 +353,38 @@ def test_command_failure_without_approvable_findings(fake_github: FakeGitHubScen
     )
 
 
+def test_command_failure_cannot_be_flipped_by_a_prior_node_approval(
+    fake_github: FakeGitHubScenario,
+) -> None:
+    source = GRAPH.replace("files: true", "files: false\n        node: true")
+    passed = node_result(3, source=source)
+    payload = scenario([passed], source=source)
+    payload["permissions"] = {"admin": "admin"}
+    fake_github.reset(payload)
+    port = HttpGitHubPort("owner/repository", "token", base_url=fake_github.base_url)
+    assert handle_command(port, command_event("/qg ignore lint")).changed
+    comments = cast("list[dict[str, JsonValue]]", fake_github.snapshot()["comments"])
+    approvals = [c for c in comments if str(c.get("body", "")).startswith("Quality Graph recorded")]
+    assert len(approvals) == 1
+
+    # A whole-node approval recorded while the node passed cannot flip a
+    # genuine command failure on the new head: the published check fails.
+    command_failed = replace(
+        node_result(3, ResultStatus.FAILED, source=source), failure_kind=FailureKind.COMMAND
+    )
+    failed_payload = scenario([command_failed], conclusion="failure", source=source)
+    failed_payload["comments"] = comments
+    fake_github.reset(failed_payload)
+    run = cast("list[JsonValue]", failed_payload["workflow_runs"])[0]
+    publication = publish_workflow_run(port, {"action": "completed", "workflow_run": run})
+    assert publication.status is ResultStatus.FAILED
+
+
 def test_node_ignore_reversibly_unblocks_aggregate(fake_github: FakeGitHubScenario) -> None:
     source = GRAPH.replace("files: true", "files: false\n        node: true")
-    failed = node_result(3, ResultStatus.FAILED, source=source)
+    failed = replace(
+        node_result(3, ResultStatus.FAILED, source=source), failure_kind=FailureKind.QUALITY
+    )
     payload = scenario([failed], conclusion="failure", source=source)
     payload["permissions"] = {"admin": "admin"}
     fake_github.reset(payload)
