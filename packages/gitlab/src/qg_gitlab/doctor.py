@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 
 MINIMUM_SERVER_VERSION = (18, 4, 0)
 MAINTAINER_ACCESS = 40
+NOT_FOUND_STATUS = 404
 OPERATOR_VARIABLE = "QG_GITLAB_DOCTOR_TOKEN"
 DECLARATION_FILE = "qg.yaml"
 MANIFEST_PATH = ".qg/gitlab.json"
@@ -568,29 +569,43 @@ def _raw_path(project: int, path: str, sha: str) -> str:
     return f"/projects/{project}/repository/files/{quoted}/raw?ref={sha}"
 
 
-def _branch_problems(value: Mapping[str, JsonValue]) -> list[str]:
-    """List every protection weakness on one branch document."""
+def _level_problems(key: str, levels: object) -> list[str]:
+    """List every access-rule weakness on one protection rule list."""
+    if not isinstance(levels, list):
+        return [f"{key} was not reported"]
     problems: list[str] = []
-    if value.get("protected") is not True:
-        problems.append("the branch is not protected")
-    for key in ("push_access_levels", "merge_access_levels"):
-        levels = value.get(key)
-        if not isinstance(levels, list):
-            problems.append(f"{key} was not reported")
+    for entry in levels:
+        if not isinstance(entry, dict):
+            problems.append(f"{key} reported an unusable rule")
             continue
-        for entry in levels:
-            if isinstance(entry, dict):
-                label = entry.get("access_level_description")
-                description = label if isinstance(label, str) and label else "an unnamed rule"
-                level = entry.get("access_level")
-                if (
-                    not isinstance(level, int)
-                    or isinstance(level, bool)
-                    or level < MAINTAINER_ACCESS
-                ):
-                    problems.append(f"{key} includes {description} below Maintainer")
-            else:
-                problems.append(f"{key} reported an unusable rule")
+        label = entry.get("access_level_description")
+        description = label if isinstance(label, str) and label else "an unnamed rule"
+        level = entry.get("access_level")
+        # Level 0 means "no one allowed", which is the strictest rule, so it passes; any positive
+        # level below Maintainer hands the branch to a role that must not reach it.
+        if not isinstance(level, int) or isinstance(level, bool):
+            problems.append(f"{key} reported {description} without a usable level")
+        elif level == 0:
+            continue
+        elif level < MAINTAINER_ACCESS:
+            problems.append(f"{key} includes {description} below Maintainer")
+    return problems
+
+
+def _protection_problems(value: Mapping[str, JsonValue]) -> list[str]:
+    """List every protection weakness on one protected-branch document."""
+    problems: list[str] = []
+    if value.get("name") is not None and not isinstance(value.get("name"), str):
+        problems.append("the protected branch name is not a string")
+    force_push = value.get("allow_force_push")
+    if force_push is None:
+        problems.append("the force-push setting was not reported")
+    elif force_push is not True and force_push is not False:
+        problems.append("the force-push setting is not a boolean")
+    elif force_push:
+        problems.append("force push is not blocked for direct pushers")
+    for key in ("push_access_levels", "merge_access_levels"):
+        problems.extend(_level_problems(key, value.get(key)))
     if value.get("developers_can_push") or value.get("developers_can_merge"):
         problems.append("developer push or merge access is enabled")
     return problems
@@ -987,18 +1002,39 @@ class Preflight:
         if branch is None:
             return _prerequisite(capability, "service-project"), None
         quoted = urllib.parse.quote(branch, safe="")
+        # GitLab reports the access rules for a protected branch only on the exact
+        # /protected_branches/:name document; the /repository/branches/:name document this
+        # preflight reads for the head commit does not carry them.
         try:
+            protection = object_value(
+                self.api.request("GET", f"/projects/{project}/protected_branches/{quoted}"),
+                "protected branch",
+            )
             value = object_value(
                 self.api.request("GET", f"/projects/{project}/repository/branches/{quoted}"),
-                "protected branch",
+                "branch",
             )
             sha = string(
                 object_value(value.get("commit"), "branch commit").get("id"),
                 "branch commit SHA",
             )
+        except GitLabError as error:
+            # A 404 from the protection document means the branch carries no protection rules at
+            # all, not that the read failed.
+            unprotected = error.status == NOT_FOUND_STATUS
+            return (
+                _blocked(
+                    capability,
+                    f"branch {branch} is not protected" if unprotected else _describe(error),
+                    RE_BRANCH_PROTECTION if unprotected else RE_READ,
+                ),
+                None,
+            )
         except READ_FAILURES as error:
             return _blocked(capability, _describe(error), RE_READ), None
-        problems = _branch_problems(value)
+        problems = _protection_problems(protection)
+        if value.get("protected") is not True:
+            problems.append(f"branch {branch} is not protected")
         if REF_RE.fullmatch(sha) is None:
             problems.append(f"{sha} is not a full commit SHA, so no file read can be pinned to it")
         if problems:

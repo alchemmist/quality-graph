@@ -41,11 +41,15 @@ SERVICE_PROJECT: dict[str, JsonValue] = {
 PROTECTED_BRANCH: dict[str, JsonValue] = {
     "name": "main",
     "protected": True,
+    "commit": {"id": SHA},
+}
+PROTECTION: dict[str, JsonValue] = {
+    "name": "main",
+    "allow_force_push": False,
     "developers_can_push": False,
     "developers_can_merge": False,
     "push_access_levels": [{"access_level": 40, "access_level_description": "Maintainers"}],
     "merge_access_levels": [{"access_level": 40, "access_level_description": "Maintainers"}],
-    "commit": {"id": SHA},
 }
 
 
@@ -97,6 +101,8 @@ class Scenario:
             },
             f"{PATH}/projects/{CONSUMER}/repository/branches/main": PROTECTED_BRANCH,
             f"{PATH}/projects/{SERVICE}/repository/branches/main": PROTECTED_BRANCH,
+            f"{PATH}/projects/{CONSUMER}/protected_branches/main": PROTECTION,
+            f"{PATH}/projects/{SERVICE}/protected_branches/main": PROTECTION,
             f"{PATH}/projects/{CONSUMER}/runners": [{"id": 9, "active": True}],
             f"{PATH}/projects/{CONSUMER}/repository/files/qg.yaml/raw": text,
             f"{PATH}/projects/{CONSUMER}/repository/files/.gitlab-ci.yml/raw": self.files.get(
@@ -391,32 +397,54 @@ def test_doctor_blocks_shared_runners_on_the_service_project(
 
 
 @pytest.mark.parametrize(
-    ("branch", "detail"),
+    ("protection", "detail"),
     [
-        ({**PROTECTED_BRANCH, "protected": False}, "the branch is not protected"),
+        ({**PROTECTION, "developers_can_push": True}, "developer push or merge access is enabled"),
         (
-            {**PROTECTED_BRANCH, "developers_can_push": True},
-            "developer push or merge access is enabled",
+            {**PROTECTION, "developers_can_merge": True, "allow_force_push": None},
+            "the force-push setting was not reported; developer push or merge access is enabled",
         ),
         (
             {
-                **PROTECTED_BRANCH,
+                **PROTECTION,
                 "push_access_levels": [
                     {"access_level": 30, "access_level_description": "Developers"}
                 ],
             },
             "push_access_levels includes Developers below Maintainer",
         ),
+        (
+            {**PROTECTION, "merge_access_levels": "maintainers"},
+            "merge_access_levels was not reported",
+        ),
+        (
+            {**PROTECTION, "push_access_levels": ["maintainers"]},
+            "push_access_levels reported an unusable rule",
+        ),
+        (
+            {
+                **PROTECTION,
+                "push_access_levels": [
+                    {"access_level": "40", "access_level_description": "Maintainers"}
+                ],
+            },
+            "push_access_levels reported Maintainers without a usable level",
+        ),
+        ({**PROTECTION, "allow_force_push": True}, "force push is not blocked for direct pushers"),
+        (
+            {**PROTECTION, "allow_force_push": "no"},
+            "the force-push setting is not a boolean",
+        ),
     ],
 )
 def test_doctor_blocks_unprotected_policy_branches(
-    run: Callable[..., tuple[int, str]], branch: dict[str, JsonValue], detail: str
+    run: Callable[..., tuple[int, str]], protection: dict[str, JsonValue], detail: str
 ) -> None:
     text = declaration()
     scenario = Scenario(
         text,
         overrides={
-            f"{PATH}/projects/{CONSUMER}/repository/branches/main": branch,
+            f"{PATH}/projects/{CONSUMER}/protected_branches/main": protection,
         },
     )
 
@@ -425,6 +453,66 @@ def test_doctor_blocks_unprotected_policy_branches(
     assert code == 1
     assert "consumer-branch-protection" in report
     assert detail in report
+
+
+def test_doctor_blocks_a_branch_the_repository_document_reports_unprotected(
+    run: Callable[..., tuple[int, str]],
+) -> None:
+    text = declaration()
+    scenario = Scenario(
+        text,
+        overrides={
+            f"{PATH}/projects/{CONSUMER}/repository/branches/main": {
+                **PROTECTED_BRANCH,
+                "protected": False,
+            },
+        },
+    )
+
+    code, report = run(text, scenario, arguments=ATTESTATIONS)
+
+    assert code == 1
+    assert "branch main is not protected" in report
+
+
+def test_doctor_blocks_a_branch_without_a_protection_document(
+    run: Callable[..., tuple[int, str]],
+) -> None:
+    text = declaration()
+    scenario = Scenario(
+        text,
+        failures={f"{PATH}/projects/{CONSUMER}/protected_branches/main": 404},
+    )
+
+    code, report = run(text, scenario, arguments=ATTESTATIONS)
+
+    assert code == 1
+    assert "branch main is not protected" in report
+    assert scenario.requests
+    assert not any(
+        f"/projects/{CONSUMER}/repository/files/" in path
+        for _method, _host, path in scenario.requests
+    )
+
+
+def test_doctor_allows_no_access_protection_rules(
+    run: Callable[..., tuple[int, str]],
+) -> None:
+    text = declaration()
+    scenario = Scenario(
+        text,
+        overrides={
+            f"{PATH}/projects/{CONSUMER}/protected_branches/main": {
+                **PROTECTION,
+                "push_access_levels": [{"access_level": 0, "access_level_description": "No one"}],
+            },
+        },
+    )
+
+    code, report = run(text, scenario, arguments=ATTESTATIONS)
+
+    assert code == 0
+    assert "PASS     consumer-branch-protection" in report
 
 
 def test_doctor_blocks_deployed_ci_drift(run: Callable[..., tuple[int, str]]) -> None:
