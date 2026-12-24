@@ -123,7 +123,7 @@ def _service(services: dict[str, ComposeValue], name: str) -> dict[str, ComposeV
     if not isinstance(service, dict):
         message = f"laboratory Compose document has no {name} service"
         raise RenderError(message)
-    return cast("dict[str, ComposeValue]", service)
+    return service
 
 
 def _rebind(service: dict[str, ComposeValue], port: int) -> None:
@@ -247,7 +247,7 @@ def _verify(
     services = rendered.get("services")
     if isinstance(services, dict):
         for name in ("gitlab", *RUNNER_SERVICES):
-            service = _service(cast("dict[str, ComposeValue]", services), name)
+            service = _service(services, name)
             if service.get("build") is not None:
                 message = f"the {name} service must not build a mutable image"
                 raise RenderError(message)

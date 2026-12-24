@@ -147,7 +147,7 @@ def pin(
             "definition": str(DEFINITION),
             "port": resolved,
             "internal_server": lab.INTERNAL_SERVER,
-            "images": sorted(images_of(document)),
+            "images": [*sorted(images_of(document))],
         },
     )
     return pinned
@@ -293,10 +293,10 @@ def verify_document(document: Mapping[str, ComposeValue]) -> None:
     ):
         message = f"{DIND_SERVICE} must require Docker TLS certificates"
         raise PilotRenderError(message)
-    for binding in dind.get("ports", []):
+    if binding := dind.get("ports"):
         message = f"{DIND_SERVICE} must publish no host port; found {binding}"
         raise PilotRenderError(message)
-    if "lab" not in dind.get("networks", []):
+    if dind.get("networks") != ["lab"]:
         message = f"{DIND_SERVICE} must live on the private lab network alone"
         raise PilotRenderError(message)
     for name in RUNNER_SERVICES:
@@ -313,7 +313,8 @@ def _verify_runner_service(services: Mapping[str, ComposeValue], name: str) -> N
     if service.get("ports"):
         message = f"the {name} service must publish no host port"
         raise PilotRenderError(message)
-    if not any(str(item) == f"{CERTIFICATES}:/certs:ro" for item in service.get("volumes", ())):
+    volumes = service.get("volumes")
+    if not isinstance(volumes, list) or f"{CERTIFICATES}:/certs:ro" not in volumes:
         message = f"the {name} service must mount the DinD certificates read-only"
         raise PilotRenderError(message)
 

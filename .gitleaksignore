@@ -25,3 +25,7 @@ d249a21e99c79f6d90f9c031044cb6f83246723e:tests/test_gitlab_lab.py:gitlab-runner-
 e1015d3a08e65ef880e884f54ee1f3205b9d0d8d:tests/test_gitlab_pilot_runner.py:gitlab-runner-authentication-token:28
 f388632b3b8bbc6b79fe1748f6df35ec71110fd1:tests/test_gitlab_pilot_live.py:gitlab-pat:33
 f388632b3b8bbc6b79fe1748f6df35ec71110fd1:tests/test_gitlab_pilot_live.py:gitlab-runner-authentication-token:34
+a9749ed833ad8581061baff7c2129cb8de6511b4:tests/test_gitlab_pilot_live.py:gitlab-runner-authentication-token:36
+a9749ed833ad8581061baff7c2129cb8de6511b4:tests/test_gitlab_pilot_live.py:gitlab-pat:35
+eef2f8ac618b8cfc7a1801364c098dadeba5bd41:tests/test_gitlab_pilot_live.py:gitlab-pat:35
+eef2f8ac618b8cfc7a1801364c098dadeba5bd41:tests/test_gitlab_pilot_live.py:gitlab-runner-authentication-token:36
