@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 from qg_github.artifacts import ArtifactError, DeclarationMismatchError, download_results
 from qg_github.compiler import compile_graph, pr_contract
+from qg_github.fork_runs import UTC_SECOND
 from qg_github.github import GITHUB_PAGE_SIZE, GitHubError
 from qg_github.presentation import pr_presentation_graph
 from quality_graph_core.graph import Graph
@@ -101,29 +102,21 @@ def _execution_expectation(
     by_title = {node.title: node.id for node in graph.nodes}
     attempts: dict[str, int] = {}
     conclusions: dict[str, str] = {}
+    copies: dict[str, dict[str, JsonValue]] = {}
     for attempt in range(expectation.run_attempt, 0, -1):
         jobs = _attempt_jobs(port, expectation.workflow_run_id, attempt)
-        matched: set[str] = set()
-        for job in jobs:
-            name = job.get("name")
-            node_id = by_title.get(name) if isinstance(name, str) else None
-            if node_id is None or node_id in attempts:
+        for node_id, job in _matched_jobs(
+            jobs, by_title, attempts, expectation.workflow_run_id, attempt
+        ).items():
+            previous = copies.get(node_id)
+            if previous is not None and not _same_execution(previous, job):
+                message = f"inconsistent copied job evidence for node {node_id} attempt {attempt}"
+                raise ArtifactError(message)
+            if _copied_job(job):
+                copies[node_id] = job
                 continue
-            if node_id in matched:
-                message = f"ambiguous workflow jobs for node {node_id} attempt {attempt}"
-                raise ArtifactError(message)
-            matched.add(node_id)
-            conclusion = job.get("conclusion")
-            if (
-                job.get("run_id") != expectation.workflow_run_id
-                or job.get("run_attempt") != attempt
-                or job.get("status") != "completed"
-                or not isinstance(conclusion, str)
-            ):
-                message = f"invalid workflow job evidence for node {node_id} attempt {attempt}"
-                raise ArtifactError(message)
-            conclusions[node_id] = conclusion
-        attempts.update(dict.fromkeys(matched, attempt))
+            attempts[node_id] = attempt
+            conclusions[node_id] = str(job["conclusion"])
         if expectation.node_ids <= attempts.keys():
             return replace(expectation, node_attempts=attempts, node_conclusions=conclusions)
     message = "missing workflow job evidence for result artifacts"
@@ -146,3 +139,62 @@ def _attempt_jobs(port: GitHubPort, run_id: int, attempt: int) -> list[dict[str,
         if len(values) < GITHUB_PAGE_SIZE:
             return jobs
         page += 1
+
+
+def _matched_jobs(
+    jobs: list[dict[str, JsonValue]],
+    by_title: dict[str, str],
+    attempts: dict[str, int],
+    run_id: int,
+    attempt: int,
+) -> dict[str, dict[str, JsonValue]]:
+    matched: dict[str, dict[str, JsonValue]] = {}
+    for job in jobs:
+        name = job.get("name")
+        node_id = by_title.get(name) if isinstance(name, str) else None
+        if node_id is None or node_id in attempts:
+            continue
+        if node_id in matched:
+            message = f"ambiguous workflow jobs for node {node_id} attempt {attempt}"
+            raise ArtifactError(message)
+        matched[node_id] = job
+        conclusion = job.get("conclusion")
+        if (
+            job.get("run_id") != run_id
+            or job.get("run_attempt") != attempt
+            or job.get("status") != "completed"
+            or not isinstance(conclusion, str)
+        ):
+            message = f"invalid workflow job evidence for node {node_id} attempt {attempt}"
+            raise ArtifactError(message)
+    return matched
+
+
+def _copied_job(job: dict[str, JsonValue]) -> bool:
+    """GitHub can create a new job record after the retained execution finished."""
+    created = job.get("created_at")
+    completed = job.get("completed_at")
+    return (
+        isinstance(created, str)
+        and isinstance(completed, str)
+        and UTC_SECOND.fullmatch(created) is not None
+        and UTC_SECOND.fullmatch(completed) is not None
+        and completed < created
+    )
+
+
+def _same_execution(copy: dict[str, JsonValue], job: dict[str, JsonValue]) -> bool:
+    started = job.get("started_at")
+    created = job.get("created_at")
+    return (
+        isinstance(started, str)
+        and UTC_SECOND.fullmatch(started) is not None
+        and isinstance(created, str)
+        and UTC_SECOND.fullmatch(created) is not None
+        and created < str(copy["created_at"])
+        and started <= str(copy["completed_at"])
+        and all(
+            copy.get(key) == job.get(key)
+            for key in ("started_at", "completed_at", "conclusion", "steps")
+        )
+    )
