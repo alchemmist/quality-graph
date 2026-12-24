@@ -11,7 +11,7 @@ import io
 import json
 import os
 import re
-import subprocess
+import secrets
 import sys
 import threading
 from collections.abc import Iterator, Sequence
@@ -25,8 +25,16 @@ from scripts.gitlab_capability import BLOCKED, PASS, UNKNOWN_VERDICT
 from scripts.gitlab_markers import probe_bodies, seeded_marker
 from scripts.gitlab_versions import profiles, release, releases
 
-JOB_TOKEN = "gljt-job-token-value"  # noqa: S105
-ADMIN_TOKEN = "admin-bootstrap-token"  # noqa: S105
+from quality_graph_core.result import JsonValue
+
+
+def _credential(prefix: str) -> str:
+    """Generate one stand-in credential so no secret value ships in source."""
+    return f"{prefix}{secrets.token_urlsafe(24)}"
+
+
+JOB_TOKEN = _credential("gljt-")
+ADMIN_TOKEN = _credential("glpat-bootstrap-")
 RECORDS = {
     "consumer": 7,
     "publisher": 8,
@@ -48,7 +56,7 @@ class Handler(BaseHTTPRequestHandler):
     behaviour: ClassVar[str] = "allows"
     requests: ClassVar[list[dict[str, str]]] = []
 
-    def log_message(self, *args: object) -> None:
+    def log_message(self, *args: int | str) -> None:
         """Keep the test output clean."""
 
     def do_GET(self) -> None:
@@ -65,7 +73,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send(200, self._payload())
 
-    def _payload(self) -> object:
+    def _payload(self) -> JsonValue:
         path = self.path
         if "merge_requests?" in path or "issues?" in path:
             return [{"id": 42}]
@@ -75,7 +83,7 @@ class Handler(BaseHTTPRequestHandler):
             return [{"body": BODIES["notes"]}]
         return {"id": 42, "head_pipeline": {"sha": "deadbeef"}, "probe": BODIES["merge_request"]}
 
-    def _send(self, status: int, body: object) -> None:
+    def _send(self, status: int, body: JsonValue) -> None:
         raw = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -132,7 +140,7 @@ def query_value(path: str, key: str) -> str:
     raise AssertionError(message)
 
 
-def verdicts(result: dict[str, object]) -> dict[str, str]:
+def verdicts(result: dict[str, JsonValue]) -> dict[str, str]:
     capabilities = result["capabilities"]
     assert isinstance(capabilities, list)
     return {str(item["name"]): str(item["verdict"]) for item in capabilities}
@@ -389,15 +397,24 @@ def test_a_probe_rejects_a_target_that_is_not_a_probe_project(
 def test_the_laboratory_runs_as_a_script_because_the_makefile_invokes_it_that_way() -> None:
     """The Makefile calls ``python scripts/gitlab_lab.py`` without setting PYTHONPATH."""
     script = Path(lab.__file__)
-    stdout = subprocess.run(  # noqa: S603
-        [sys.executable, str(script), "matrix"],
-        capture_output=True,
-        check=True,
-        cwd=script.resolve().parents[1],
-        env={**os.environ, "PYTHONPATH": ""},
-        text=True,
-    ).stdout
+    read_end, write_end = os.pipe()
+    try:
+        process = os.posix_spawn(
+            sys.executable,
+            [sys.executable, str(script), "matrix"],
+            {**os.environ, "PYTHONPATH": ""},
+            file_actions=[(os.POSIX_SPAWN_DUP2, write_end, 1)],
+        )
+    finally:
+        os.close(write_end)
+    captured = bytearray()
+    while chunk := os.read(read_end, 4096):
+        captured += chunk
+    os.close(read_end)
+    _, status = os.waitpid(process, 0)
 
+    assert os.waitstatus_to_exitcode(status) == 0
+    stdout = captured.decode()
     assert "token-probes" in stdout
     assert "nothing here invents one" in stdout
 
@@ -443,20 +460,20 @@ def test_every_recorded_pair_derives_its_own_loopback_port() -> None:
     assert lab.resolve_port(release("19.3"), None) == lab.DEFAULT_PORT
 
 
-REGISTRATION_TOKEN = "glrt-project-registration-token"  # noqa: S105
+REGISTRATION_TOKEN = _credential("glrt-")
 
 
 class SeedHandler(BaseHTTPRequestHandler):
     """Answer the reads and writes a seed performs and record every request it carried."""
 
     protocol_version = "HTTP/1.1"
-    requests: ClassVar[list[dict[str, object]]] = []
+    requests: ClassVar[list[dict[str, JsonValue]]] = []
     identities: ClassVar[Iterator[int]]
-    settings: ClassVar[dict[str, object]] = {"outbound_local_requests_whitelist": []}
+    settings: ClassVar[dict[str, JsonValue]] = {"outbound_local_requests_whitelist": []}
     readback_drops_allowlist: ClassVar[bool] = False
     settings_updates: ClassVar[int] = 0
 
-    def log_message(self, *args: object) -> None:
+    def log_message(self, *args: int | str) -> None:
         """Keep the test output clean."""
 
     def do_GET(self) -> None:
@@ -477,7 +494,7 @@ class SeedHandler(BaseHTTPRequestHandler):
         return next(cls.identities)
 
     @staticmethod
-    def _settings_body() -> object:
+    def _settings_body() -> JsonValue:
         """Serve the instance settings a seed reads, with the allowlist readback."""
         if SeedHandler.readback_drops_allowlist and SeedHandler.settings_updates:
             return {}
@@ -485,7 +502,7 @@ class SeedHandler(BaseHTTPRequestHandler):
 
     def _handle(self, method: str) -> None:
         length = int(self.headers.get("Content-Length", "0"))
-        body: object = json.loads(self.rfile.read(length)) if length else None
+        body: JsonValue = json.loads(self.rfile.read(length)) if length else None
         path = self.path.split("?", 1)[0].removeprefix("/api/v4")
         type(self).requests.append({"method": method, "path": path, "body": body})
         if method == "GET" and re.fullmatch(r"/projects/[0-9]+", path):
@@ -503,14 +520,14 @@ class SeedHandler(BaseHTTPRequestHandler):
         elif method == "POST":
             identity = {"id": self.next_identity()}
             if "personal_access_tokens" in path:
-                identity["token"] = "glpat-seeded-token"  # noqa: S105
+                identity["token"] = _credential("glpat-seeded-")
             if "triggers" in path:
-                identity["token"] = "glptt-trigger-token"  # noqa: S105
+                identity["token"] = _credential("glptt-trigger-")
             self._send(201, identity)
         else:
             self._send(200, {})
 
-    def _send(self, status: int, body: object) -> None:
+    def _send(self, status: int, body: JsonValue) -> None:
         raw = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -551,7 +568,7 @@ def pin_for_seeding(tmp_path: Path, series: str) -> None:
     (tmp_path / "admin-token").write_text(ADMIN_TOKEN)
 
 
-def seeding(method: str, fragment: str) -> list[dict[str, object]]:
+def seeding(method: str, fragment: str) -> list[dict[str, JsonValue]]:
     """Return the recorded seed requests of one method whose path carries one fragment."""
     return [
         entry
