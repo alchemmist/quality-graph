@@ -320,11 +320,18 @@ def test_new_head_replaces_the_published_pipeline(lab: LabClient) -> None:
 
 
 def test_canceling_a_real_execution_never_publishes_success(lab: LabClient) -> None:
-    case = begin(lab, "python -c 'import time; time.sleep(120)'")
+    case = begin(
+        lab,
+        "python -c 'import os, time; "
+        'time.sleep(120 if os.getenv("CI_MERGE_REQUEST_IID") else 0)\'',
+    )
     deadline = time.monotonic() + TIMEOUT
     while time.monotonic() < deadline:
         pipeline = head(lab, case)
-        if pipeline and pipeline.get("status") == "running":
+        if pipeline and any(
+            job.get("name") == "qg:mr:verify" and job.get("status") == "running"
+            for job in jobs(lab, case, int(str(pipeline["id"])))
+        ):
             break
         time.sleep(1)
     else:
