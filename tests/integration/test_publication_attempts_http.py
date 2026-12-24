@@ -366,3 +366,46 @@ def test_node_ignore_reversibly_unblocks_aggregate(fake_github: FakeGitHubScenar
         publish_workflow_run(port, {"action": "completed", "workflow_run": run})
         [check] = cast("list[dict[str, JsonValue]]", fake_github.snapshot()["checks"])
         assert check["conclusion"] == conclusion
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "copy",
+        "no-steps",
+        "empty-steps",
+        "new-execution",
+        "different-steps",
+        "missing-original",
+        "duplicate",
+    ],
+)
+def test_retained_jobs_with_new_github_ids(fake_github: FakeGitHubScenario, case: str) -> None:
+    payload = scenario([node_result(3)])
+    jobs = cast(
+        "dict[str, dict[str, list[dict[str, JsonValue]]]]", payload["workflow_attempt_jobs"]
+    )["10"]
+    original = jobs["2"][0]
+    original.update(
+        created_at="2026-12-23T21:52:30Z",
+        started_at="2026-12-23T21:52:36Z",
+        completed_at="2026-12-23T21:54:24Z",
+        steps=[{"name": "Run Formatting", "conclusion": "success"}],
+    )
+    if case == "no-steps":
+        del original["steps"]
+    if case == "empty-steps":
+        original["steps"] = []
+    clone = original | {"id": 31, "run_attempt": 3, "created_at": "2026-12-24T09:59:26Z"}
+    jobs["3"].append(clone)
+    if case == "new-execution":
+        clone.update(started_at="2026-12-24T10:00:00Z", completed_at="2026-12-24T10:01:00Z")
+    if case == "different-steps":
+        clone["steps"] = []
+    if case == "missing-original":
+        jobs["2"].remove(original)
+        jobs["1"] = []
+    if case == "duplicate":
+        jobs["3"].append(clone)
+    check = publish_scenario(fake_github, payload)
+    assert check["conclusion"] == ("success" if case in {"copy", "empty-steps"} else "failure")
