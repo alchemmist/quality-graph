@@ -186,7 +186,7 @@ def run_command(*arguments: str, root: Path) -> subprocess.CompletedProcess[str]
     calling it, so the installed console script is what generation exercises.
     """
     argv = [str(Path(sys.executable).parent / "qg"), *arguments]
-    return _execute(argv, root, {**os.environ, "NO_COLOR": "1"})
+    return _execute(argv, root, {**os.environ, "NO_COLOR": "1", "PYTHONPATH": ""})
 
 
 def run_check(command: str, root: Path) -> subprocess.CompletedProcess[str]:
