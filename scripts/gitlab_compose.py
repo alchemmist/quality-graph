@@ -76,6 +76,7 @@ def rendered_document(
     if port is not None:
         _rebind(gitlab, port)
     _pin_environment(gitlab, pinned)
+    _pin_platform(gitlab, pinned)
     _verify(rendered, pinned, digests)
     return rendered
 
@@ -213,6 +214,20 @@ def _pin_environment(service: dict[str, object], pinned: GitLabRelease) -> None:
     service["environment"] = environment
 
 
+def _pin_platform(service: dict[str, object], pinned: GitLabRelease) -> None:
+    """
+    Request the platform a single-architecture CE image was observed on.
+
+    The pilot CE image is amd64-only; on an arm64 host Docker would otherwise refuse
+    the image or pick nothing at all. A release that records no platform ships a
+    multi-arch image, so the Compose platform field is removed to stay portable.
+    """
+    if pinned.ce_platform:
+        service["platform"] = pinned.ce_platform
+    else:
+        service.pop("platform", None)
+
+
 def _verify(
     rendered: Mapping[str, object],
     pinned: GitLabRelease,
@@ -238,6 +253,14 @@ def _verify(
             )
             if service.get("image") != expected:
                 message = f"the {name} service is not pinned to {expected}"
+                raise RenderError(message)
+            if name == "gitlab" and service.get("platform") != (
+                pinned.ce_platform or None
+            ):
+                message = (
+                    f"the {name} service platform is not pinned to "
+                    f"{pinned.ce_platform or 'the host architecture'}"
+                )
                 raise RenderError(message)
 
 

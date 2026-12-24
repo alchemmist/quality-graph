@@ -103,6 +103,49 @@ def test_a_rendered_definition_keeps_the_topology_and_runner_profiles_of_the_tem
     assert rendered["secrets"] == template["secrets"]
 
 
+PILOT = release("16.11")
+
+
+def test_the_pilot_definition_pins_the_amd64_only_ce_image_to_run_under_rosetta() -> None:
+    rendered = rendered_document(load_document(LAB_COMPOSE), PILOT, DIGESTS)
+    services = cast("dict[str, dict[str, object]]", rendered["services"])
+
+    assert services["gitlab"]["platform"] == "linux/amd64"
+    for name in ("execution-runner", "publisher-runner"):
+        assert "platform" not in services[name]
+
+
+def test_a_multi_arch_release_renders_without_a_platform_field() -> None:
+    rendered = rendered_document(load_document(LAB_COMPOSE), release("18.4"), DIGESTS)
+    services = cast("dict[str, dict[str, object]]", rendered["services"])
+
+    assert "platform" not in services["gitlab"]
+
+
+def test_the_pilot_platform_survives_a_host_port_rebind() -> None:
+    rendered = rendered_document(load_document(LAB_COMPOSE), PILOT, DIGESTS, port=8969)
+    service = cast("dict[str, dict[str, object]]", rendered["services"])["gitlab"]
+
+    assert service["platform"] == "linux/amd64"
+    assert service["ports"] == ["127.0.0.1:8969:8969", "127.0.0.1:2229:22"]
+
+
+def test_a_definition_drifting_off_the_pin_platform_is_not_pinned() -> None:
+    document = {
+        "services": {
+            "gitlab": {
+                "image": f"{CE_REPOSITORY}@{CE_DIGEST}",
+                "platform": "linux/arm64",
+            },
+            "execution-runner": {"image": f"{RUNNER_REPOSITORY}@{RUNNER_DIGEST}"},
+            "publisher-runner": {"image": f"{RUNNER_REPOSITORY}@{RUNNER_DIGEST}"},
+        }
+    }
+
+    with pytest.raises(RenderError, match="platform is not pinned to"):
+        _verify(document, PILOT, DIGESTS)
+
+
 def test_a_missing_digest_fails_closed_rather_than_falling_back_to_a_tag() -> None:
     with pytest.raises(ValueError, match="no image digest recorded"):
         rendered_document(load_document(LAB_COMPOSE), release("18.3"), {})

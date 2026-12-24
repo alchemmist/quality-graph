@@ -24,6 +24,7 @@ from scripts.gitlab_versions import (
 )
 
 DIGEST = "sha256:" + "ab" * 32
+PLATFORM = "linux/amd64"
 
 
 def test_every_recorded_release_names_its_ce_and_runner_pair() -> None:
@@ -166,6 +167,31 @@ def test_the_pilot_pair_is_recorded_as_execution_only_with_legacy_registration()
         if pinned.series != PILOT_SERIES:
             assert pinned.execution_only_seed is False
             assert pinned.legacy_runner_registration is False
+
+
+def test_only_the_pilot_ce_image_names_a_single_host_platform() -> None:
+    # The 16.11 pilot image publishes amd64 only, so an arm64 host needs an explicit
+    # platform to run it under Rosetta instead of failing to pick one.
+    assert release(PILOT_SERIES).ce_platform == PLATFORM
+    for pinned in releases():
+        if pinned.series != PILOT_SERIES:
+            assert pinned.ce_platform == ""
+
+
+def test_a_release_cannot_record_an_unusable_ce_platform() -> None:
+    contradiction = GitLabRelease(
+        series="19.9",
+        ce_version="19.9.0",
+        runner_version="19.9.0",
+        ce_tag="v19.9.0-ce",
+        runner_tag="v19.9.0",
+        job_token_mr_read=True,
+        job_token_notes_read=True,
+        note="contradiction for validation",
+        ce_platform="amd64/linux",
+    )
+    with pytest.raises(ValueError, match=r"must be.*platform"):
+        _validate_release(contradiction)
 
 
 def test_a_release_cannot_seed_publication_and_stay_execution_only() -> None:
