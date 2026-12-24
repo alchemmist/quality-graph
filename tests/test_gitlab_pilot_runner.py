@@ -166,7 +166,12 @@ def test_runner_privilege_is_set_where_runner_16_11_reads_it() -> None:
     # ``privileged`` on the runner itself is silently ignored by the 16.11
     # Runner, leaving jobs unprivileged against the DinD daemon.
     assert "privileged" not in runner
-    assert docker_options["privileged"] is True
+    assert docker_options["privileged"] is False
+    assert docker_options["services_privileged"] is True
+    assert docker_options["allowed_privileged_services"] == [
+        pilot.DIND_IMAGE,
+        f"docker.io/library/{pilot.DIND_IMAGE}",
+    ]
     assert docker_options["host"] == f"tcp://{pilot.DIND_SERVICE}:2376"
     assert docker_options["network_mode"] == "host"
     assert docker_options["pull_policy"] == "if-not-present"
