@@ -39,6 +39,16 @@ class ValidationReport:
 
 
 @dataclass(frozen=True)
+class InitializationOptions:
+    """Carry the provider-independent starter initialization choices."""
+
+    default_branch: str = "main"
+    preset: Literal["oss", "internal"] = "oss"
+    execution_only: bool = False
+    force: bool = False
+
+
+@dataclass(frozen=True)
 class Project:
     """Expose graph generation and freshness through one repository-root interface."""
 
@@ -197,18 +207,20 @@ class Project:
         cls,
         root: Path,
         provider_name: str,
-        *,
-        default_branch: str = "main",
-        preset: Literal["oss", "internal"] = "oss",
-        force: bool = False,
+        options: InitializationOptions | None = None,
     ) -> Self:
         """Initialize a provider that supplies its own starter declaration."""
+        resolved = options if options is not None else InitializationOptions()
         provider = load_provider(provider_name)
         if not isinstance(provider, ProviderInitializer):
             message = f"Provider '{provider_name}' does not provide initialization"
             raise TypeError(message)
-        source = provider.starter_configuration(default_branch, preset)
-        return cls._initialize(root, provider, source, force=force, validate_provider=False)
+        source = provider.starter_configuration(
+            resolved.default_branch, resolved.preset, execution_only=resolved.execution_only
+        )
+        return cls._initialize(
+            root, provider, source, force=resolved.force, validate_provider=False
+        )
 
     @classmethod
     def _initialize(

@@ -92,8 +92,16 @@ class Provider(Protocol):
 class ProviderInitializer(Protocol):
     """Optionally supply provider-native starter declarations."""
 
-    def starter_configuration(self, default_branch: str, preset: str) -> str:
-        """Return a declaration that can be validated before writing."""
+    def starter_configuration(
+        self, default_branch: str, preset: str, *, execution_only: bool = False
+    ) -> str:
+        """
+        Return a declaration that can be validated before writing.
+
+        Providers that support the explicit execution-only opt-in omit every
+        presentation credential from the returned declaration, so a first
+        `generate` run succeeds without publisher identity.
+        """
         ...
 
 
