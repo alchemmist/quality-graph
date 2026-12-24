@@ -30,7 +30,7 @@ jobs:
       - name: Collect Ruff result
         id: quality-result
         if: always()
-        uses: alchemmist/quality-graph@7f365677342b2b81ac66931a159fb13859f7c1d0
+        uses: alchemmist/quality-graph@16acf2f73af9e1c89d61e20758efe26c7fd74c1e
         with:
           operation: collect
           node-id: lint
@@ -38,7 +38,7 @@ jobs:
           adapter: sarif
           report-path: reports/ruff.sarif
           command-outcome: ${{ steps.quality-command.outcome }}
-          graph-digest: 10ebe1d53055775decfcf89db0e88462f8a74633759460e55ee018e5ce1399d0
+          graph-digest: 87e7c75fd8c034050486eb5455df3747fe3b0fd9237ed1b772b67d2c281b7425
           approval-findings: 'true'
           approval-files: 'false'
           approval-node: 'false'
@@ -75,7 +75,7 @@ jobs:
       - name: Collect Pytest result
         id: quality-result
         if: always()
-        uses: alchemmist/quality-graph@7f365677342b2b81ac66931a159fb13859f7c1d0
+        uses: alchemmist/quality-graph@16acf2f73af9e1c89d61e20758efe26c7fd74c1e
         with:
           operation: collect
           node-id: test
@@ -83,7 +83,7 @@ jobs:
           adapter: junit
           report-path: reports/pytest.xml
           command-outcome: ${{ steps.quality-command.outcome }}
-          graph-digest: 10ebe1d53055775decfcf89db0e88462f8a74633759460e55ee018e5ce1399d0
+          graph-digest: 87e7c75fd8c034050486eb5455df3747fe3b0fd9237ed1b772b67d2c281b7425
           approval-findings: 'true'
           approval-files: 'false'
           approval-node: 'false'
