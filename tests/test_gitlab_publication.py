@@ -18,6 +18,8 @@ from tests.test_gitlab_admission import PATH, archive, result
 from tests.test_gitlab_mr_graph import HEAD, admitted, decided, declared
 
 if TYPE_CHECKING:
+    from types import TracebackType
+
     from quality_graph_core.graph import Graph
     from quality_graph_core.result import JsonValue
 
@@ -67,7 +69,12 @@ class FakeScanGitLab:
         """Serve the fake transport while the reconcile context is open."""
         return self
 
-    def __exit__(self, exc_type: object, exc_value: object, traceback: object) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
         """Close the fake transport without inspecting the context exit."""
 
     def pages(self, path: str) -> tuple[dict[str, JsonValue], ...]:
