@@ -49,3 +49,11 @@ in both cases. `qg doctor` blocked 16.11.10. Keep `presentation: none`; no write
 token belongs in consumer jobs. A separate preview in project 7 used admitted
 results, the Markdown API and an ordinary note updated in place. It confirmed
 Mermaid markup and table output, not browser rendering or trusted publication.
+
+## Recovery and validation
+
+Restoring the browser assertion produced green MR pipeline 32 (jobs 72–76).
+Job 75 returned both successful JSON results, a 34,479-byte screenshot and a
+confirmed network teardown. On fresh copies of project 9's tracked files,
+`qg validate` now rejects both the root collision and the missing static stage.
+The clean include passed after regeneration.
