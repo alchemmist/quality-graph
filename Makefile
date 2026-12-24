@@ -107,12 +107,14 @@ users:
 	uv run --project tools/adopter-discovery --locked qg-find-adopters
 
 examples-generate:
-	@for example in examples/python examples/typescript examples/go examples/gitlab; do \
+	@for example in examples/python examples/typescript examples/go examples/gitlab \
+		examples/gitlab-pilot; do \
 		uv run --locked --all-packages qg generate --root "$$example"; \
 	done
 
 examples-check:
-	@for example in examples/python examples/typescript examples/go examples/gitlab; do \
+	@for example in examples/python examples/typescript examples/go examples/gitlab \
+		examples/gitlab-pilot; do \
 		uv run --locked --all-packages qg validate --root "$$example"; \
 	done
 

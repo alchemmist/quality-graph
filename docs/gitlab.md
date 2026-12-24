@@ -72,6 +72,28 @@ required environment values on the profile. Check the merged CI configuration
 for name collisions and explicit deployment `needs` that bypass your checks.
 `ci-path` alone only changes the destination of a standalone configuration.
 
+### Production pilot fixture
+
+`examples/gitlab-pilot` is a runnable consumer fixture for the GitLab
+production pilot plan in `docs/plans/136-gitlab-research.md`. Its root `.gitlab-ci.yml` stays
+hand-maintained, keeps its own `workflow`, stage list and global variables, and
+includes the generated `.qg/gitlab-ci.yml`. The declaration uses
+`ci-mode: include`, an explicit `presentation: none` on both flows, a coverage
+report, a Playwright browser check on a pinned DinD service with TLS, and an inert
+deploy that names every generated job in `needs`.
+
+```sh
+uv run --locked --all-packages qg generate --root examples/gitlab-pilot
+uv run --locked --all-packages qg validate --root examples/gitlab-pilot
+```
+
+`make examples-check` validates it alongside the other examples.
+`tests/test_gitlab_pilot.py` recomputes the merged configuration from the root
+file and the include, which is what CI Lint would report for it, and asserts job
+name uniqueness, stage membership, non-inheritance, the deploy ordering, the
+Docker TLS variables, cleanup placement and the recorded artifact paths. It
+performs no network, container, runner or browser execution.
+
 For DinD, use a dedicated isolated runner with per-job shared client certificates
 at `/certs/client`, no host Docker socket, and an execution image containing
 Python, pip and Docker CLI/Compose. Profile `services` maps names to `image`,
@@ -87,9 +109,12 @@ profiles:
         alias: docker
 ```
 
-The `docker` alias adds TLS client defaults on port 2376. Verify readiness before
-running Compose. Use disposable isolated runners for privileged services; do not
-run unreviewed fork code on privileged infrastructure.
+The `docker` alias adds TLS client defaults on port 2376. Verify readiness inside
+the main command before running Compose, and reserve the Compose teardown for
+`after-script` with a project name derived from `CI_JOB_ID`; cleanup runs in a
+separate shell, before artifact upload, and its exit status is never evidence.
+Use disposable isolated runners for privileged services; do not run unreviewed
+fork code on privileged infrastructure.
 
 Generation refuses to overwrite unmanaged CI files. A standalone generated CI has
 this shape; the complete generated file also includes publication admission jobs:

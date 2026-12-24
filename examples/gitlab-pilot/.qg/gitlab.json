@@ -1,0 +1,48 @@
+{
+  "flows": [
+    {
+      "event": "pull-request",
+      "id": "review",
+      "nodes": [
+        {
+          "id": "check",
+          "job": "qg:review:check",
+          "operation": "check"
+        },
+        {
+          "id": "coverage",
+          "job": "qg:review:coverage",
+          "operation": "coverage"
+        },
+        {
+          "id": "e2e",
+          "job": "qg:review:e2e",
+          "operation": "e2e"
+        }
+      ]
+    },
+    {
+      "event": "push",
+      "id": "main",
+      "nodes": [
+        {
+          "id": "check",
+          "job": "qg:main:check",
+          "operation": "check"
+        },
+        {
+          "id": "coverage",
+          "job": "qg:main:coverage",
+          "operation": "coverage"
+        },
+        {
+          "id": "e2e",
+          "job": "qg:main:e2e",
+          "operation": "e2e"
+        }
+      ]
+    }
+  ],
+  "graphDigest": "6bad01c775c0815a11d92541c6a9cfc529fabe9d71b4d0fa8fd4c1851733651e",
+  "version": 1
+}

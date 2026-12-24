@@ -1,0 +1,68 @@
+---
+# Hand-maintained root pipeline for the GitLab production pilot.
+#
+# Quality Graph does not own this file. It contributes the include below and the
+# uniquely named jobs inside .qg/gitlab-ci.yml, which opt out of inherited
+# defaults and global YAML variables. See docs/plans/136-gitlab-research.md.
+stages:
+  - build
+  - test
+  - deploy
+
+workflow:
+  rules:
+    # An include rule alone does not authorize MR pipelines; the root must.
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+    - when: never
+
+variables:
+  # Unrelated global variable: jobs-only emission must not inherit it.
+  PILOT_ROOT_DEFAULT: "root-only"
+
+include:
+  - local: .qg/gitlab-ci.yml
+
+build:
+  stage: build
+  image: python:3.12-slim
+  script:
+    - python -m compileall pilot_app.py
+
+lint:
+  stage: test
+  image: python:3.12-slim
+  script:
+    - python -m compileall -q pilot_app.py
+
+# Inert deploy: the pilot proves ordering without touching infrastructure. It
+# names every Quality Graph job in `needs` so it cannot bypass a check.
+deploy:
+  stage: deploy
+  image: alpine:3.21.3
+  needs:
+    - job: build
+      artifacts: false
+    - job: qg:review:check
+      optional: true
+      artifacts: false
+    - job: qg:review:coverage
+      optional: true
+      artifacts: false
+    - job: qg:review:e2e
+      optional: true
+      artifacts: false
+    - job: qg:main:check
+      optional: true
+      artifacts: false
+    - job: qg:main:coverage
+      optional: true
+      artifacts: false
+    - job: qg:main:e2e
+      optional: true
+      artifacts: false
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: manual
+  script:
+    - echo "pilot deploy is inert; no environment, credentials or network call"
