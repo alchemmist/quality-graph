@@ -24,7 +24,9 @@ OPERATOR_ENV = "QG_GITLAB_DOCTOR_TOKEN"
 OPERATOR_CREDENTIAL = "operator-credential"
 
 
-def helper(name: str) -> Callable[..., object]:
+def helper(
+    name: str,
+) -> Callable[..., doctor.Report | doctor.Check | str | list[str] | tuple[int, ...] | None]:
     """Reach one doctor helper by name for focused validation."""
     return getattr(doctor, name)
 
