@@ -97,6 +97,49 @@ An unrecorded pair fails closed and names the repository it still needs. Renderi
 rejects a definition that carries a mutable tag or a build, so a rendered definition
 cannot quietly become unreproducible.
 
+## Pilot runner setup
+
+`scripts/gitlab_pilot_runner.py` prepares the isolated real Docker runner for the pilot
+pair, CE 16.11.10 with Runner 16.11.4, on the same dedicated Colima context
+`colima-qg-gitlab`. The pilot instance answers as `http://gitlab:8929` inside the
+private lab network, and its host loopback port is derived from the series, so a pilot
+laboratory cannot collide with a running qualified laboratory. The pilot pair records
+no image digest, so pinning it fails closed until the operator resolves both digests:
+
+```sh
+uv run --locked --all-packages python scripts/gitlab_pilot_runner.py pin \
+  --digest gitlab/gitlab-ce=<sha256:observed> \
+  --digest gitlab/gitlab-runner=<sha256:observed>
+make gitlab-pilot-up
+```
+
+Two isolation rules distinguish the pilot from the qualified laboratory:
+
+- **No Docker socket in jobs.** The pilot template removes the
+  `/var/run/docker.sock` mount the qualified laboratory carries. Job containers are
+  created through one TLS-only Docker-in-Docker service that lives on the private lab
+  network, publishes no host port and requires client-certificate authentication.
+  Because a 16.11 Runner is out of security support, no job can reach the Colima host
+  daemon through it.
+- **DinD TLS for the private trusted fixture only.** The service daemon exists for the
+  browser check of the private trusted fixture (`examples/gitlab-pilot`); the runner that
+  uses it is registered for the pilot project alone, and its generated client
+  certificates are shared read-only with the runner services.
+
+The rendered runner configuration (make `gitlab-pilot-config`, with the registration
+token captured into pilot state) reaches only
+`tcp://pilot-dind:2376` with TLS and never a socket. `gitlab-pilot-verify` re-checks a
+rendered definition offline: no host socket reference, a privileged TLS-only DinD
+service, no published daemon port and immutable laboratory image digests.
+
+`gitlab-pilot-wheels` builds a wheelhouse from the current working tree, not from a
+published release, so pilot evidence describes the code under review. Each package
+wheel resolves to exactly one build, Linux dependency wheels are downloaded for the lab
+architecture, and jobs install offline from the wheelhouse with `PIP_NO_INDEX=true`.
+
+All pilot state (rendered definition, pin, wheelhouse, runner configuration and token)
+lives under the ignored `tests/gitlab/.state/pilot/` directory with private permissions.
+
 ## Private-project job-token probe
 
 The acknowledgement gate reads the merge request that must carry the current

@@ -7,7 +7,9 @@ MARKDOWN_SOURCES := README.md CONTEXT.md $(wildcard docs/*.md packages/*/README.
 
 .DEFAULT_GOAL := check
 
-.PHONY: gitlab-up gitlab-seed gitlab-status gitlab-logs gitlab-down gitlab-wheels t-gitlab-e2e
+.PHONY: gitlab-up gitlab-seed gitlab-status gitlab-logs gitlab-down gitlab-wheels \
+	gitlab-pilot-up gitlab-pilot-wheels gitlab-pilot-config gitlab-pilot-verify \
+	gitlab-pilot-status gitlab-pilot-logs gitlab-pilot-down t-gitlab-e2e
 
 gitlab-up gitlab-seed gitlab-status gitlab-logs gitlab-down:
 	uv run --locked --all-packages python scripts/gitlab_lab.py $(patsubst gitlab-%,%,$@)
@@ -17,6 +19,14 @@ gitlab-wheels: package
 
 t-gitlab-e2e: gitlab-seed gitlab-wheels
 	uv run --locked --all-packages --group test pytest -q e2e/gitlab_scenarios.py
+
+gitlab-pilot-up gitlab-pilot-config gitlab-pilot-verify gitlab-pilot-status \
+gitlab-pilot-logs gitlab-pilot-down:
+	uv run --locked --all-packages python scripts/gitlab_pilot_runner.py \
+	$(patsubst gitlab-pilot-%,%,$@)
+
+gitlab-pilot-wheels:
+	uv run --locked --all-packages python scripts/gitlab_pilot_runner.py wheels
 
 .PHONY: install tools schemas schemas-check graph-generate graph-validate adopters-find users \
 	fmt fmt-check lint type analyze test t-fast t-medium coverage \
