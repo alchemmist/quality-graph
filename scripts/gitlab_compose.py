@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import yaml
+
 from scripts.gitlab_versions import (
     CE_REPOSITORY,
     RUNNER_REPOSITORY,

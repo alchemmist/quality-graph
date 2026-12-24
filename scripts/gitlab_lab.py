@@ -66,9 +66,8 @@ from scripts.gitlab_versions import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from scripts.gitlab_versions import GitLabRelease
-
     from quality_graph_core.result import JsonValue
+    from scripts.gitlab_versions import GitLabRelease
 
 ROOT = Path(__file__).resolve().parents[1]
 LAB = ROOT / "tests/gitlab"

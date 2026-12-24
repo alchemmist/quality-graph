@@ -57,12 +57,39 @@ your check tools, or install them through profile setup commands. The default sl
 Python image does not include every language toolchain or `make`.
 
 For an existing hand-maintained `.gitlab-ci.yml`, configure
-`ci-path: .qg/gitlab-ci.yml` and include it from that file:
+`ci-mode: include` under `provider.configuration`. This emits only jobs in
+`.qg/gitlab-ci.yml`. Set `stage: test` (the default) or another existing stage.
+The root file must itself allow MR pipelines. Preserve existing push and deploy
+rules and add the following include there:
 
 ```yaml
 include:
   - local: .qg/gitlab-ci.yml
 ```
+
+Jobs opt out of inherited YAML defaults and global YAML variables. Configure
+required environment values on the profile. Check the merged CI configuration
+for name collisions and explicit deployment `needs` that bypass your checks.
+`ci-path` alone only changes the destination of a standalone configuration.
+
+For DinD, use a dedicated isolated runner with per-job shared client certificates
+at `/certs/client`, no host Docker socket, and an execution image containing
+Python, pip and Docker CLI/Compose. Profile `services` maps names to `image`,
+optional DNS `alias` and optional `command` argument list. For example:
+
+```yaml
+profiles:
+  integration:
+    container: registry.example.com/ci/python-docker:1.0
+    services:
+      daemon:
+        image: docker:27.5.1-dind
+        alias: docker
+```
+
+The `docker` alias adds TLS client defaults on port 2376. Verify readiness before
+running Compose. Use disposable isolated runners for privileged services; do not
+run unreviewed fork code on privileged infrastructure.
 
 Generation refuses to overwrite unmanaged CI files. A standalone generated CI has
 this shape; the complete generated file also includes publication admission jobs:
@@ -182,15 +209,19 @@ Cleanup maps to GitLab `after_script` and runs in a separate shell after the com
 before artifact upload. A failing cleanup command does not change the job result, so
 keep mandatory verification in the command itself. Keep cleanup idempotent and derive
 disposable resources from `$CI_JOB_ID` so parallel jobs cannot release each other's
-resources. Cleanup also runs when the command fails or a rejected node cannot start,
-and is never treated as result evidence.
+resources. Reserve time for cleanup and upload with `RUNNER_SCRIPT_TIMEOUT` and
+`RUNNER_AFTER_SCRIPT_TIMEOUT` below the overall job timeout. Do not rely on cleanup
+for canceled, timed-out or unstarted jobs. Use disposable runners.
 
 `artifacts.paths` entries are literal repository-relative paths appended after the
 reserved result JSON, so reviewers can open report evidence directly from the managed
 pipeline. The job keeps `artifacts.when: always` with a 7-day retention so failed
 checks still upload their reports. Paths must be unique, relative and glob-free;
 absolute, traversal and `.qg` paths are rejected. Both declarations are part of the
-graph digest, so uploaded reports always correspond to the exact compiled graph.
+graph digest. Drain active pipelines before upgrading both publisher and execution
+runtimes; regenerate the manifest and rerun old pipelines on digest mismatches.
+The digest does not authenticate report contents. Remove secrets and personal data
+from traces and restrict artifact access in GitLab.
 
 ## Pipelines and supported differences
 
@@ -202,8 +233,8 @@ graph digest, so uploaded reports always correspond to the exact compiled graph.
 - A legitimate explicit result skip remains a skip. Missing evidence is not a skip,
   and a skipped blocking job without a result cannot silently turn the graph green.
 - Approvals update the effective status without re-running all checks.
-- The MR note currently provides a status table, findings and job-log links. It does not
-  render a dependency diagram or clickable approval controls; use new `/qg` comments.
+- The MR note includes a status table, a size-limited Mermaid dependency diagram,
+  a text dependency listing, findings and job links. Use new `/qg` comments for approvals.
 - GitHub `uses`, GitHub runner labels, deployment permission escape hatches,
   custom flow concurrency lanes, executable release flows, merged-results pipelines and merge trains are not
   translated implicitly. Unsupported settings fail validation or execution.

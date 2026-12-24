@@ -18,6 +18,7 @@ from qg_gitlab.admission import BOOTSTRAP_KEY, Expectation, NodeEvidence, admit
 from qg_gitlab.api import GitLabError, HttpGitLab, integer, object_value, string
 from qg_gitlab.compiler import configuration, execution_graphs, graph_digest, publishes_mr
 from qg_gitlab.markers import execution_marker, gate_marker
+from qg_gitlab.mr_graph import NOTE_BUDGET, dependency_view, effective_label, native_label
 from quality_graph_core.graph import Graph, LabelSpec
 from quality_graph_core.policy import ApprovalTarget, effective_graph
 from quality_graph_core.result import ControlKind, ResultStatus
@@ -334,18 +335,31 @@ def _summary(
         item = evidence[node.id]
         result = results.get(node.id)
         label = html.escape(node.title).replace("|", "\\|")
-        effective = result.status.value if result is not None else item.status.value
-        lines.append(f"| {label} | {item.native_status or item.status.value} | {effective} |")
+        effective = effective_label(result.status.value if result is not None else None)
+        native = native_label(item.native_status, item.status.value)
+        lines.append(f"| {label} | {native} | {effective} |")
         if item.reason:
             details.extend(("", f"**{label}:** {html.escape(item.reason)}"))
         if result is not None:
             for finding in result.findings[:100]:
                 details.extend(("", f"- `{finding.id}`: {html.escape(finding.message)}"))
-        if item.job_url:
-            details.extend(("", f"[Job logs: {label}]({item.job_url})"))
-    lines.extend(details)
-    lines.extend(("", "Use new `/qg` comments to approve or revoke findings, files and nodes."))
-    return "\n".join(lines)[:900_000]
+    table = "\n".join(lines)
+    footer = "\n\nUse new `/qg` comments to approve or revoke findings, files and nodes."
+    notice = "\n\nAdditional findings omitted; see job logs."
+    remaining = NOTE_BUDGET - len(table) - len(footer) - len(notice) - 2
+    if remaining < 0:
+        message = "GitLab summary markers and status table exceed the note limit"
+        raise ValueError(message)
+    view = dependency_view(expected.graph, evidence, results, remaining)
+    remaining -= len(view.text)
+    parts = [table, "\n\n", view.text]
+    for line in details:
+        if len(line) + 1 > remaining:
+            parts.append(notice)
+            break
+        parts.extend(("\n", line))
+        remaining -= len(line) + 1
+    return "".join(parts) + footer
 
 
 def _current(value: Mapping[str, JsonValue], expected: Expectation) -> bool:

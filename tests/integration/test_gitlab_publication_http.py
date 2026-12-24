@@ -124,6 +124,7 @@ def test_gitlab_publishes_one_idempotent_owned_summary(fake_gitlab: FakeGitLabSc
     first = fake_gitlab.snapshot()
     assert publish(fake_gitlab) == "success"
     second = fake_gitlab.snapshot()
+    assert "```mermaid" in str(first["notes"])
     assert first["notes"] == second["notes"]
     assert first["statuses"] == second["statuses"]
 

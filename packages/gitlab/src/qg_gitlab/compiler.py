@@ -326,8 +326,6 @@ def _execution_job(
             "artifacts": artifacts,
             "interruptible": True,
         }
-        if services:
-            item["services"] = services
         if node.needs:
             item["needs"] = [job_name(flow_id, need) for need in node.needs]
     else:
@@ -341,8 +339,8 @@ def _execution_job(
         }
         if profile.container:
             item["image"] = profile.container
-        if services:
-            item["services"] = services
+    if services:
+        item["services"] = services
     if node.after_script:
         item["after_script"] = list(node.after_script)
     timeout = node.timeout_minutes or profile.timeout_minutes
