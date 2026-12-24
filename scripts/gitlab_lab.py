@@ -150,14 +150,15 @@ def resolve_port(pinned: GitLabRelease, requested: int | None) -> int:
 
     The pair that the checked-in template already carries keeps the documented default
     port, so existing documentation, seeded state and the slow scenarios stay valid. Any
-    other pair receives a deterministic port derived from its minor series, so a second
+    other pair receives a deterministic port derived from its full series, so a second
     laboratory version cannot silently collide with a running one.
     """
     if requested is not None:
         return requested
     if pinned.lab_ce_digest and pinned.lab_runner_digest:
         return DEFAULT_PORT
-    return DEFAULT_PORT + int(pinned.series.split(".")[1]) * 10
+    major, minor = (int(part) for part in pinned.series.split("."))
+    return DEFAULT_PORT + major * 100 + minor
 
 
 def definition_path(pinned: GitLabRelease) -> Path:
@@ -618,9 +619,10 @@ def _seed_probe_notes(client: LabClient, project: int) -> None:
             {"title": "Quality Graph job token probe", "labels": "quality-graph"},
         )
     marker = seeded_marker(str(identity(issue)))
-    notes = client.request(
+    listed = client.request(
         "GET", f"/projects/{project}/issues/{identity(issue)}/notes?per_page=100"
     )
+    notes = listed if isinstance(listed, list) else []
     bodies = [str(note.get("body")) for note in notes if isinstance(note, dict)]
     if not any(marker in body for body in bodies):
         client.request(
@@ -731,7 +733,10 @@ def probe(project: str | None = None) -> dict[str, object]:
 
     A job token only exists inside a running pipeline, so the probe reports every read as
     missing unless a real pipeline wrote the token captured by
-    ``tests/gitlab/.state/probe-token``. The probes are never retried with the bootstrap
+    ``tests/gitlab/.state/probe-token``. The expected marker bodies likewise require the
+    pipeline, job and declaration digest that a real publisher run recorded in the
+    laboratory state; without them a read that succeeds classifies ``UNKNOWN`` rather than
+    ``PASS``. The probes are never retried with the bootstrap
     administrator credential, because an administrator reading a private project looks
     identical to a capability that was never proven.
     """
@@ -756,12 +761,25 @@ def probe(project: str | None = None) -> dict[str, object]:
 
 
 def _probe_marker_bodies(records: dict[str, object]) -> dict[str, str]:
-    """Rebuild the marker bodies that a job token must be able to read back."""
+    """
+    Rebuild the marker bodies that a job token must be able to read back.
+
+    The bodies come from the pipeline, job and declaration digest that a real publisher
+    run recorded in the laboratory state. Until such a run has recorded them, no expected
+    marker exists, so a read that is not an explicit denial stays unconfirmed rather than
+    being classified from a payload nobody wrote. Seeding cannot invent them: the marker
+    seeds belong to a pipeline that has actually published.
+    """
+    pipeline = _optional_integer(records.get("probe_pipeline"))
+    job = _optional_integer(records.get("probe_job"))
+    digest = records.get("probe_digest")
+    if pipeline is None or job is None or not isinstance(digest, str) or not digest.strip():
+        return {}
     return probe_bodies(
         consumer=_integer(records.get("consumer"), "consumer project"),
-        pipeline=_integer(records.get("probe_pipeline"), "probe pipeline"),
-        job=_integer(records.get("probe_job"), "probe job"),
-        digest=_digest(records.get("probe_digest")),
+        pipeline=pipeline,
+        job=job,
+        digest=digest.strip(),
         flow=str(records.get("probe_flow", "quality")),
     )
 
@@ -785,13 +803,14 @@ def _read_probes(
         "merge-request",
         "merge-request",
         f"/projects/{project}/merge_requests?state=all&per_page=100",
-        expected=bodies["merge_request"],
+        expected=bodies.get("merge_request", ""),
     )
+    # The issue listing only locates the seeded issue; the marker is written into a note
+    # body, which no listing carries, so no expectation is claimed for the listing itself.
     issue, listed_issue = client.located(
         "notes",
         "notes",
         f"/projects/{project}/issues?per_page=100",
-        expected=seeded_marker("seeded"),
     )
     return (
         listed,
@@ -804,11 +823,11 @@ def _read_probes(
                     "merge-request",
                     "merge-request",
                     f"/projects/{project}/merge_requests/{merge_request}",
-                    expected=bodies["merge_request"],
+                    expected=bodies.get("merge_request", ""),
                 ),
                 *client.paged_outcomes(
                     f"/projects/{project}/merge_requests/{merge_request}/notes",
-                    expected=bodies["notes"],
+                    expected=bodies.get("notes", ""),
                 ),
             )
         ),
@@ -894,12 +913,11 @@ def _job_token() -> str | None:
     return path.read_text().strip() if path.is_file() else None
 
 
-def _digest(value: object) -> str:
-    """Require a recorded declaration digest to be a usable probe marker seed."""
-    if not isinstance(value, str) or not value.strip():
-        message = "laboratory state has no declaration digest for the probe markers"
-        raise TypeError(message)
-    return value.strip()
+def _optional_integer(value: object) -> int | None:
+    """Read one laboratory artifact as an integer identity when one was recorded."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
 
 
 def _integer(value: object, label: str) -> int:
@@ -1015,7 +1033,11 @@ def _operation_up(arguments: argparse.Namespace) -> int:
     """Start exactly the pinned release pair, rendering it first when nothing is pinned."""
     prepare()
     if not (STATE / "pin.json").is_file():
-        pin(arguments.version or CURRENT_LAB_SERIES, _digests(arguments.digest))
+        pin(
+            arguments.version or CURRENT_LAB_SERIES,
+            _digests(arguments.digest),
+            port=arguments.port,
+        )
     sys.stdout.write(f"Laboratory definition: {_display_path(active_definition())}\n")
     sys.stdout.flush()
     sys.stdout.write(compose("up", "-d", "--wait", "--wait-timeout", "900", "gitlab").decode())

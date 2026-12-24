@@ -119,6 +119,15 @@ separate sentinel probe requires that a pipeline variable the publisher depends 
 unreadable, and the recorded publisher identity must match the configured publisher user
 before publication is reported as allowed.
 
+A job token only exists inside a running pipeline, and the marker bodies a probe expects
+are only written by a real publisher run. Nothing in this repository yet captures a job
+token into `tests/gitlab/.state/probe-token`, or records the pipeline, job and declaration
+digest a publisher run used into `projects.json`. Record them from an observed publisher
+run, with private permissions, before expecting a positive verdict: until then a read that
+succeeds classifies `UNKNOWN` rather than `PASS`, while an explicit denial still classifies
+against the release documentation, so the negative control and the fail-closed default
+both stay usable.
+
 Probes use a dedicated client that sends `CI_JOB_TOKEN` and nothing else, so the
 administrator bootstrap token cannot quietly grant a permission the job token lacks, and
 a pass reflects the credential production jobs actually hold. Reports are written per
