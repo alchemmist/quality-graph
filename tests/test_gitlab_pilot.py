@@ -449,3 +449,53 @@ def test_declared_check_commands_run_locally_without_network_or_docker() -> None
         assert "docker" not in command
         completed = run_check(command, root=working)
         assert completed.returncode == 0, completed.stderr
+
+
+def test_browser_job_image_is_reproducible_from_the_recorded_dockerfile() -> None:
+    """The `registry.example.com/ci/python-docker:1.0` job image has a recipe."""
+    dockerfile = (FIXTURE / "Dockerfile").read_text()
+    assert "FROM python:3.12-slim" in dockerfile
+    # Every tool the job shell invokes is ARG-pinned, never :latest nor unset.
+    for pin in (
+        "ARG DOCKER_CLI_VERSION=27.5.1",
+        "ARG DOCKER_COMPOSE_VERSION=v2.35.0",
+        "ARG PLAYWRIGHT_VERSION=1.51.0",
+    ):
+        assert pin in dockerfile, pin
+    assert ":latest" not in dockerfile
+    # Docker CLI and the Compose plugin are installed at build time...
+    assert "cli-plugins/docker-compose" in dockerfile
+    # ...and so are Playwright and Chromium with system packages.
+    assert 'pip install "playwright==${PLAYWRIGHT_VERSION}"' in dockerfile
+    assert "playwright install --with-deps chromium" in dockerfile
+
+
+def test_browser_pins_agree_across_the_dockerfile_service_and_docs() -> None:
+    """Docker CLI series, daemon service split number and docs stay aligned."""
+    dockerfile = (FIXTURE / "Dockerfile").read_text()
+    declared = load(FIXTURE / "qg.yaml")
+    browser = declared["profiles"]["browser"]
+    daemon = str(browser["services"]["daemon"]["image"])
+    series = daemon.rsplit(":", maxsplit=1)[-1].split("-", maxsplit=1)[0]
+    assert f"ARG DOCKER_CLI_VERSION={series}" in dockerfile
+    # The recipe builds exactly the tagged image the browser profile names.
+    assert (
+        f"docker build -t {browser['container']} examples/gitlab-pilot"
+        in (ROOT / "docs" / "gitlab.md").read_text()
+    )
+    # The documented registry override edits only the profile container.
+    assert "profiles.browser.container" in (ROOT / "docs" / "gitlab.md").read_text()
+
+
+def test_browser_sh_downloads_nothing_and_asserts_the_baked_in_toolchain() -> None:
+    """The job step neither installs tooling at runtime nor trusts silence."""
+    script = (FIXTURE / "browser.sh").read_text()
+    for forbidden in ("pip install", "playwright install", "curl", "wget"):
+        assert forbidden not in script, forbidden
+    # Readiness of the daemon is still proven before Compose usage.
+    assert "docker info" in script
+    assert "qg-${CI_JOB_ID}" in script
+    # The script asserts the pinned browser toolchain instead of downloading it.
+    assert "chromium.executable_path" in script
+    assert "missing chromium executable" in script
+    assert "python browser.py" in script
