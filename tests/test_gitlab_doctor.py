@@ -23,6 +23,7 @@ SERVICE = 456
 PUBLISHER = 42
 SHA = "a" * 40
 ATTESTATIONS = ("--attest-runner-isolation", "--attest-secret-controls")
+TOKEN = "secret-operator-token"  # noqa: S105
 CONSUMER_PROJECT: dict[str, JsonValue] = {
     "id": CONSUMER,
     "path_with_namespace": "group/consumer",
@@ -75,7 +76,7 @@ class Scenario:
         failures: Mapping[str, int] | None = None,
     ) -> None:
         """Route every doctor read to the compiled declaration it should serve."""
-        generated = generated_files(text)
+        self.files = generated_files(text)
         routes: dict[str, object] = {
             f"{PATH}/version": {"version": "18.4.2-ee"},
             f"{PATH}/user": {"id": 7, "username": "operator"},
@@ -98,13 +99,13 @@ class Scenario:
             f"{PATH}/projects/{SERVICE}/repository/branches/main": PROTECTED_BRANCH,
             f"{PATH}/projects/{CONSUMER}/runners": [{"id": 9, "active": True}],
             f"{PATH}/projects/{CONSUMER}/repository/files/qg.yaml/raw": text,
-            f"{PATH}/projects/{CONSUMER}/repository/files/.gitlab-ci.yml/raw": generated[
-                ".gitlab-ci.yml"
-            ],
-            f"{PATH}/projects/{CONSUMER}/repository/files/.qg/gitlab.json/raw": generated[
+            f"{PATH}/projects/{CONSUMER}/repository/files/.gitlab-ci.yml/raw": self.files.get(
+                ".gitlab-ci.yml", "include:\n  - local: .qg/gitlab-ci.yml"
+            ),
+            f"{PATH}/projects/{CONSUMER}/repository/files/.qg/gitlab.json/raw": self.files[
                 ".qg/gitlab.json"
             ],
-            f"{PATH}/projects/{SERVICE}/repository/files/.gitlab-ci.yml/raw": generated[
+            f"{PATH}/projects/{SERVICE}/repository/files/.gitlab-ci.yml/raw": self.files[
                 ".qg/gitlab-publisher.yml"
             ],
         }
@@ -112,6 +113,8 @@ class Scenario:
         self.routes = routes
         self.failures = dict(failures or {})
         self.requests: list[tuple[str, str, str]] = []
+        self.credentials: set[str | None] = set()
+        self.hosts: set[str] = set()
 
     def transport(self) -> httpx.MockTransport:
         """Return the production transport the doctor is exercised through."""
@@ -121,6 +124,8 @@ class Scenario:
         host = request.url.host or ""
         path = request.url.path
         self.requests.append((request.method, host, path))
+        self.credentials.add(request.headers.get("PRIVATE-TOKEN"))
+        self.hosts.add(host)
         status = self.failures.get(path)
         if status is not None:
             return httpx.Response(status, json={"message": "configured failure"})
@@ -150,7 +155,7 @@ def run(
         scenario: Scenario | None = None,
         *,
         arguments: tuple[str, ...] = (),
-        credential: str = "secret-operator-token",
+        credential: str = TOKEN,
     ) -> tuple[int, str]:
         (tmp_path / "qg.yaml").write_text(text)
         monkeypatch.setenv("QG_GITLAB_DOCTOR_TOKEN", credential)
@@ -647,7 +652,9 @@ def test_doctor_reports_an_unreadable_declaration(run: Callable[..., tuple[int, 
     assert "BLOCKED" in report
 
 
-def test_doctor_honors_the_explicit_api_url_override(run: Callable[..., tuple[int, str]]) -> None:
+def test_doctor_never_sends_the_operator_token_to_an_untrusted_api_origin(
+    run: Callable[..., tuple[int, str]],
+) -> None:
     text = declaration()
     scenario = Scenario(text)
 
@@ -657,9 +664,154 @@ def test_doctor_honors_the_explicit_api_url_override(run: Callable[..., tuple[in
         arguments=("--api-url", "https://api.other.test/api/v4", *ATTESTATIONS),
     )
 
+    assert code == 1
+    assert "api-origin" in report
+    assert "https://api.other.test" in report
+    assert "not the declared instance host gitlab.example.test" in report
+    assert scenario.requests == []
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        SERVER,
+        f"{SERVER}/api/v4",
+        f"{SERVER}:443/api/v4",
+        f"{SERVER}/API/v4",
+        "https://operator:secret@gitlab.example.test/api/v4",
+        "https://GitLab.Example.TEST./api/v4",
+    ],
+)
+def test_doctor_honors_an_explicit_override_of_the_declared_origin(
+    run: Callable[..., tuple[int, str]], override: str
+) -> None:
+    text = declaration()
+    scenario = Scenario(text)
+
+    _code, report = run(text, scenario, arguments=("--api-url", override, *ATTESTATIONS))
+
+    assert "PASS     api-origin" in report
+    assert "API URL" in report
+    assert "operator:secret@" not in report
+    assert scenario.hosts <= {"gitlab.example.test"}
+    assert scenario.credentials <= {TOKEN}
+    assert TOKEN not in report
+
+
+def test_doctor_sends_the_operator_token_to_one_declared_origin_only(
+    run: Callable[..., tuple[int, str]],
+) -> None:
+    text = declaration({"api-url": "https://api.gitlab.example.test/api/v4"})
+    scenario = Scenario(text)
+
+    code, _report = run(text, scenario, arguments=ATTESTATIONS)
+
     assert code == 0
-    assert "API URL           https://api.other.test/api/v4" in report
-    assert {host for _method, host, _path in scenario.requests} == {"api.other.test"}
+    assert {host for _method, host, _path in scenario.requests} == {"api.gitlab.example.test"}
+
+
+def test_doctor_never_prints_the_override_credentials(
+    run: Callable[..., tuple[int, str]],
+) -> None:
+    text = declaration()
+    scenario = Scenario(text, failures={f"{PATH}/user": 401})
+
+    _code, report = run(
+        text,
+        scenario,
+        arguments=("--api-url", f"{SERVER}/prefix/api/v4"),
+    )
+
+    assert "secret-operator-token" not in report
+    assert "operator:secret@" not in report
+    assert "API URL           https://gitlab.example.test/prefix/api/v4" in report
+
+
+def test_doctor_never_prints_a_url_credential_it_stripped(
+    run: Callable[..., tuple[int, str]],
+) -> None:
+    text = declaration()
+    scenario = Scenario(text)
+
+    _code, report = run(
+        text,
+        scenario,
+        arguments=("--api-url", "https://operator:secret@gitlab.example.test/api/v4"),
+    )
+
+    assert "PASS     api-origin" in report
+    assert "operator:secret@" not in report
+    assert "API URL           https://gitlab.example.test/api/v4" in report
+    assert scenario.hosts == {"gitlab.example.test"}
+
+
+def test_doctor_reads_consumer_files_only_at_a_full_commit_sha(
+    run: Callable[..., tuple[int, str]],
+) -> None:
+    text = declaration()
+    scenario = Scenario(
+        text,
+        overrides={
+            f"{PATH}/projects/{CONSUMER}/repository/branches/main": {
+                **PROTECTED_BRANCH,
+                "commit": {"id": "deadbeef"},
+            }
+        },
+    )
+
+    code, report = run(text, scenario, arguments=ATTESTATIONS)
+
+    assert code == 1
+    assert "consumer-branch-protection" in report
+    assert "deadbeef is not a full commit SHA" in report
+    assert "consumer-declaration-deployed" in report
+    assert "consumer-ci-deployed" in report
+    for _method, _host, path in scenario.requests:
+        assert "/projects/123/repository/files/" not in path
+    assert "/projects/123/repository/branches/main" in str(scenario.requests)
+
+
+def test_doctor_blocks_a_declared_ci_path_the_pipeline_cannot_load(
+    run: Callable[..., tuple[int, str]],
+) -> None:
+    text = declaration({"ci-mode": "include", "ci-path": ".qg/gitlab-ci.yml"})
+    # The scenario serves generated payloads under the root CI path, because a declaration that
+    # generates a non-root path produces no root file for the pipeline to run.
+    scenario = Scenario(declaration(), overrides={})
+    scenario.routes[f"{PATH}/projects/{CONSUMER}/repository/files/qg.yaml/raw"] = text
+
+    code, report = run(text, scenario, arguments=ATTESTATIONS)
+
+    assert code == 1
+    assert "consumer-ci-deployed" in report
+    assert "overlapping qg: jobs" in report
+    assert "service-publisher-deployed" in report
+    for _method, _host, path in scenario.requests:
+        assert "qg%2Fgitlab-ci.yml" not in path
+        assert ".qg/gitlab-ci.yml/raw" not in path
+
+
+@pytest.mark.parametrize(
+    ("secret", "secret_value"),
+    [
+        ("QG_GITLAB_DOCTOR_ATTEST", "runner-isolation"),
+        ("QG_GITLAB_DOCTOR_ATTEST", "secret-controls"),
+    ],
+)
+def test_doctor_never_takes_an_environment_variable_as_an_attestation(
+    run: Callable[..., tuple[int, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    secret: str,
+    secret_value: str,
+) -> None:
+    monkeypatch.setenv(secret, secret_value)
+    text = declaration()
+
+    code, report = run(text, Scenario(text))
+
+    assert code == 2
+    assert "publication result: 0 blocked, 2 unknown" in report
+    assert secret_value in report
 
 
 def test_doctor_uses_the_declared_api_url(run: Callable[..., tuple[int, str]]) -> None:
@@ -689,3 +841,13 @@ def test_doctor_reads_the_token_from_the_named_environment_variable(
 def test_doctor_requires_both_project_numbers() -> None:
     with pytest.raises(SystemExit):
         doctor.main(["--consumer-project", str(CONSUMER)])
+
+
+def test_doctor_checks_include_at_protected_revision(run: Callable[..., tuple[int, str]]) -> None:
+    text = declaration({"ci-mode": "include"})
+    scenario = Scenario(text)
+    scenario.routes[f"{PATH}/projects/{CONSUMER}/repository/files/.qg/gitlab-ci.yml/raw"] = (
+        scenario.files[".qg/gitlab-ci.yml"]
+    )
+    code, report = run(text, scenario, arguments=ATTESTATIONS)
+    assert code == 0, report
