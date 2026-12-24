@@ -125,6 +125,7 @@ class Handler(BaseHTTPRequestHandler):
             "Content-Type", "text/plain" if isinstance(body, str) else "application/json"
         )
         self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(raw)
 
