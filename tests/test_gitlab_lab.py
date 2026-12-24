@@ -14,7 +14,7 @@ import re
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import ClassVar
@@ -629,3 +629,57 @@ def test_a_modern_release_registers_its_runners_through_the_current_api(
         "ref_protected",
         "not_protected",
     }
+
+
+def test_wheelhouse_dependencies_request_target_only_requirements_explicitly() -> None:
+    """Host marker evaluation must not drop requirements the pinned lab target needs."""
+    dependencies = lab.wheelhouse_dependencies()
+    # anyio requires typing_extensions only below Python 3.13; a host interpreter
+    # newer than the 3.12 target would drop it during ``pip download``.
+    assert "typing_extensions>=4.16" in dependencies
+    assert dependencies.count("typing_extensions>=4.16") == 1
+    # Local packages ship as candidate wheels and local paths never reach pip.
+    assert not [item for item in dependencies if item.startswith("quality-graph-")]
+    # The declared runtime dependencies are still requested.
+    assert "anyio>=4.9" in dependencies
+
+
+def test_wheels_downloads_the_target_only_requirements(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pip download invocation carries the target-only wheelhouse requirements."""
+    root = tmp_path / "root"
+    dist = root / "dist"
+    dist.mkdir(parents=True)
+    for package in ("core", "gitlab", "cli"):
+        (dist / f"quality_graph_{package}-1.0-py3-none-any.whl").touch()
+    for package, dependency in (
+        ("core", "anyio>=4.9"),
+        ("gitlab", "httpx>=0.28.1"),
+    ):
+        directory = root / "packages" / package
+        directory.mkdir(parents=True)
+        (directory / "pyproject.toml").write_text(
+            f'[project]\ndependencies = ["{dependency}", "quality-graph-core==1.0"]\n'
+        )
+    monkeypatch.setattr(lab, "ROOT", root)
+    monkeypatch.setattr(lab, "STATE", tmp_path / "state")
+    downloads: list[list[str]] = []
+
+    def record(arguments: Sequence[str], _data: bytes | None = None) -> bytes:
+        downloads.append(list(arguments))
+        return b""
+
+    def ignore(*_arguments: str) -> bytes:
+        return b""
+
+    monkeypatch.setattr(lab, "run", record)
+    monkeypatch.setattr(lab, "compose", ignore)
+    lab.wheels()
+    assert len(downloads) == 1
+    (download,) = downloads
+    assert download[:4] == [sys.executable, "-m", "pip", "download"]
+    assert "typing_extensions>=4.16" in download
+    assert "anyio>=4.9" in download
+    assert "httpx>=0.28.1" in download
+    assert "quality-graph-core==1.0" not in download

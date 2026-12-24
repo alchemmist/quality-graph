@@ -36,7 +36,6 @@ import os
 import platform
 import shutil
 import sys
-import tomllib
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -454,16 +453,14 @@ def _working_tree_wheels(package: str) -> tuple[Path, ...]:
 
 
 def _linux_dependencies() -> tuple[str, ...]:
-    """Collect the non-local runtime dependencies of the packages jobs install."""
-    dependencies: list[str] = []
-    for package in ("core", "gitlab"):
-        config = tomllib.loads((ROOT / "packages" / package / "pyproject.toml").read_text())
-        dependencies.extend(
-            item
-            for item in config["project"]["dependencies"]
-            if not item.startswith("quality-graph-")
-        )
-    return tuple(dependencies)
+    """
+    Collect the non-local runtime dependencies of the packages jobs install.
+
+    The laboratory owns the collection, including the target-only requirements the
+    host interpreter would drop when ``pip download`` evaluates environment markers
+    against itself instead of the pinned ``--python-version``.
+    """
+    return tuple(lab.wheelhouse_dependencies())
 
 
 def build_parser() -> argparse.ArgumentParser:

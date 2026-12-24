@@ -1133,6 +1133,39 @@ def _report(result: dict[str, object]) -> int:
     return 0 if result.get("verdict") == PASS else 1
 
 
+TARGET_ONLY_DEPENDENCIES = (
+    # ``pip download`` evaluates environment markers against the interpreting host
+    # interpreter, never against ``--python-version``. anyio requires
+    # typing_extensions only on Python versions below 3.13, so a host newer than
+    # the 3.12 lab target silently drops it from the wheelhouse and offline jobs
+    # fail to install. The target requirement is therefore requested explicitly
+    # rather than trusted to host marker evaluation.
+    "typing_extensions>=4.16",
+)
+
+
+def wheelhouse_dependencies() -> list[str]:
+    """
+    Collect the non-local runtime dependencies lab jobs install offline.
+
+    The requirements come from the declared dependencies of the installed packages,
+    plus the target-only dependencies the host interpreter would not ask for. Local
+    ``quality-graph-*`` packages ship as candidate wheels, so they are excluded here.
+    """
+    dependencies: list[str] = []
+    for package in ("core", "gitlab"):
+        config = tomllib.loads((ROOT / "packages" / package / "pyproject.toml").read_text())
+        dependencies.extend(
+            item
+            for item in config["project"]["dependencies"]
+            if not item.startswith("quality-graph-")
+        )
+    dependencies.extend(
+        requirement for requirement in TARGET_ONLY_DEPENDENCIES if requirement not in dependencies
+    )
+    return dependencies
+
+
 def wheels() -> None:
     """Refresh candidate wheels and Linux dependencies for isolated CI installation."""
     destination = STATE / "wheelhouse"
@@ -1143,14 +1176,6 @@ def wheels() -> None:
             message = f"Build exactly one {package} wheel before preparing the lab"
             raise ValueError(message)
         shutil.copyfile(candidates[0], destination / candidates[0].name)
-    dependencies: list[str] = []
-    for package in ("core", "gitlab"):
-        config = tomllib.loads((ROOT / "packages" / package / "pyproject.toml").read_text())
-        dependencies.extend(
-            item
-            for item in config["project"]["dependencies"]
-            if not item.startswith("quality-graph-")
-        )
     architecture = "aarch64" if platform.machine() in {"arm64", "aarch64"} else "x86_64"
     run(
         (
@@ -1169,7 +1194,7 @@ def wheels() -> None:
             "cp",
             "--abi",
             "cp312",
-            *dependencies,
+            *wheelhouse_dependencies(),
         )
     )
     compose("--profile", "runners", "up", "-d", "wheelhouse")
