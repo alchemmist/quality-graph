@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -15,8 +16,6 @@ from qg_gitlab.compiler import starter as unconfigured_starter
 from quality_graph_core.graph import Graph
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from quality_graph_core.result import JsonValue
 
 
@@ -68,6 +67,54 @@ def test_gitlab_digest_changes_with_command_and_policy() -> None:
     assert (
         len({graph_digest(graph), graph_digest(changed_command), graph_digest(changed_policy)}) == 3
     )
+
+
+def test_gitlab_execution_jobs_render_cleanup_and_report_artifacts() -> None:
+    source = yaml.safe_load(starter("main"))
+    source["nodes"]["quality"].update(
+        {
+            "after-script": ["docker compose -p qg-$CI_JOB_ID down"],
+            "artifacts": {"paths": ["playwright-report", "reports/junit.xml"]},
+        }
+    )
+
+    workflow = yaml.safe_load(
+        compile_graph(Graph.from_yaml(yaml.safe_dump(source))).files[0].content
+    )
+
+    for flow in ("mr", "push"):
+        job = workflow[f"qg:{flow}:quality"]
+        assert job["script"] == [f"qg-gitlab execute --flow {flow} --node quality"]
+        assert job["after_script"] == ["docker compose -p qg-$CI_JOB_ID down"]
+        assert job["artifacts"] == {
+            "when": "always",
+            "paths": [f".qg/results/{flow}/quality.json", "playwright-report", "reports/junit.xml"],
+            "expire_in": "7 days",
+        }
+    assert "after_script" not in workflow["qg-internal:admission:mr"]
+
+
+def test_gitlab_digest_binds_cleanup_and_artifact_paths() -> None:
+    graph = Graph.from_yaml(starter("main"))
+    node = graph.nodes[0]
+    changed_cleanup = replace(graph, nodes=(replace(node, after_script=("docker compose down",)),))
+    changed_artifacts = replace(
+        graph, nodes=(replace(node, artifact_paths=("playwright-report",)),)
+    )
+    assert (
+        len({graph_digest(graph), graph_digest(changed_cleanup), graph_digest(changed_artifacts)})
+        == 3
+    )
+
+
+def test_gitlab_example_regeneration_keeps_existing_native_ci_files_unchanged() -> None:
+    root = Path(__file__).parents[1] / "examples" / "gitlab"
+
+    generated = Project.open(root).render()
+
+    by_path = {str(item.path): item.content for item in generated.files}
+    assert by_path[".gitlab-ci.yml"] == (root / ".gitlab-ci.yml").read_text()
+    assert by_path[".qg/gitlab-publisher.yml"] == (root / ".qg/gitlab-publisher.yml").read_text()
 
 
 def test_gitlab_publisher_is_protected_and_does_not_check_out_consumer_code() -> None:

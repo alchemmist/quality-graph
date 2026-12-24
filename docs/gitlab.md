@@ -160,6 +160,36 @@ The managed summary shows execution and effective results separately. Unrelated
 notes and labels are preserved. Labels are managed only when explicitly declared
 by the trusted graph.
 
+## Cleanup and report artifacts
+
+A node can declare cleanup commands and additional report artifact paths:
+
+```yaml
+nodes:
+  test:
+    run: make test
+    after-script:
+      - docker compose -p qg-$CI_JOB_ID down
+    artifacts:
+      paths:
+        - playwright-report
+        - reports/junit.xml
+```
+
+Cleanup maps to GitLab `after_script` and runs in a separate shell after the command,
+before artifact upload. A failing cleanup command does not change the job result, so
+keep mandatory verification in the command itself. Keep cleanup idempotent and derive
+disposable resources from `$CI_JOB_ID` so parallel jobs cannot release each other's
+resources. Cleanup also runs when the command fails or a rejected node cannot start,
+and is never treated as result evidence.
+
+`artifacts.paths` entries are literal repository-relative paths appended after the
+reserved result JSON, so reviewers can open report evidence directly from the managed
+pipeline. The job keeps `artifacts.when: always` with a 7-day retention so failed
+checks still upload their reports. Paths must be unique, relative and glob-free;
+absolute, traversal and `.qg` paths are rejected. Both declarations are part of the
+graph digest, so uploaded reports always correspond to the exact compiled graph.
+
 ## Pipelines and supported differences
 
 - MR checks target the configured protected default branch. Ordinary push checks

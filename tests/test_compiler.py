@@ -456,6 +456,20 @@ def test_compiler_preserves_optional_step_job_and_label_fields() -> None:
             ),
             "cannot define",
         ),
+        (
+            GRAPH.replace(
+                "run: make fmt-check",
+                "run: make fmt-check\n    after-script:\n      - docker compose down",
+            ),
+            "does not support node after-script",
+        ),
+        (
+            GRAPH.replace(
+                "run: make fmt-check",
+                "run: make fmt-check\n    artifacts:\n      paths:\n        - playwright-report",
+            ),
+            "does not support node after-script",
+        ),
     ],
 )
 def test_github_provider_rejects_platform_specific_invalid_configuration(

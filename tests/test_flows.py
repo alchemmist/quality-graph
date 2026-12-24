@@ -44,6 +44,32 @@ def test_operation_reuse_keeps_flow_membership_and_dependencies_separate() -> No
     assert [node.id for node in release.nodes] == ["verify"]
 
 
+def test_operation_cleanup_and_artifacts_follow_every_placement() -> None:
+    graph = Graph.from_yaml(
+        "version: 0\n"
+        "profiles: {default: {}}\n"
+        "operations:\n"
+        "  lint:\n"
+        "    run: make lint\n"
+        "    after-script: [docker compose -p qg-$CI_JOB_ID down]\n"
+        "    artifacts: {paths: [playwright-report, reports/junit.xml]}\n"
+        "flows:\n"
+        "  review:\n"
+        "    trigger: pull-request\n"
+        "    nodes: {check: {operation: lint}}\n"
+        "  main:\n"
+        "    trigger: {push: {branches: [main]}}\n"
+        "    nodes: {check: {operation: lint}}\n"
+    )
+
+    assert graph.operations[0].after_script == ("docker compose -p qg-$CI_JOB_ID down",)
+    assert graph.operations[0].artifact_paths == ("playwright-report", "reports/junit.xml")
+    for flow in ("review", "main"):
+        node = graph.for_flow(flow).nodes[0]
+        assert node.after_script == ("docker compose -p qg-$CI_JOB_ID down",)
+        assert node.artifact_paths == ("playwright-report", "reports/junit.xml")
+
+
 @pytest.mark.parametrize(
     ("path", "value", "message"),
     [

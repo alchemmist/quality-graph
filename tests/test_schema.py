@@ -1,4 +1,5 @@
 import json
+import re
 
 from quality_graph_core.schema import (
     graph_schema_json,
@@ -44,3 +45,46 @@ def test_graph_schema_is_deterministic_and_describes_declaration_contract() -> N
         "minLength": 0,
         "pattern": "^[a-z][a-z0-9-]{0,62}$",
     }
+
+
+def test_graph_schema_describes_node_cleanup_and_artifact_paths() -> None:
+    schema = graph_schema_value()
+
+    node = schema["$defs"]["node"]["properties"]
+    after_script = node["after-script"]
+    assert after_script == {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 100,
+        "items": {"type": "string", "minLength": 1},
+    }
+    artifacts = node["artifacts"]
+    assert artifacts["required"] == ["paths"]
+    assert artifacts["additionalProperties"] is False
+    paths = artifacts["properties"]["paths"]
+    assert paths["type"] == "array"
+    assert paths["minItems"] == 1
+    assert paths["maxItems"] == 100
+    assert paths["uniqueItems"] is True
+    assert paths["items"]["minLength"] == 1
+    assert paths["items"]["maxLength"] == 4096
+    pattern = paths["items"]["pattern"]
+    for valid in ("playwright-report", "reports/junit.xml", "report.html"):
+        assert re.fullmatch(pattern, valid)
+    for invalid in (
+        "",
+        "/abs",
+        "../up",
+        "./here",
+        "a/",
+        "a//b",
+        "a\\b",
+        "a*b",
+        "a?b",
+        ".qg",
+        ".qg/results/mr/test.json",
+    ):
+        assert re.fullmatch(pattern, invalid) is None
+    operation = schema["$defs"]["operation"]["properties"]
+    assert operation["after-script"] == after_script
+    assert operation["artifacts"] == artifacts

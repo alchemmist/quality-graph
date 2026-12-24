@@ -24,6 +24,8 @@ MAX_LABEL_DESCRIPTION_LENGTH = 100
 MAX_NODE_TITLE_LENGTH = 255
 MAX_LUA_SOURCE_BYTES = 65_536
 MAX_OPERATION_ITEMS = 64
+MAX_AFTER_SCRIPT_COMMANDS = 100
+MAX_ARTIFACT_PATHS = 100
 
 
 class AdapterKind(StrEnum):
@@ -214,6 +216,8 @@ class Node:
     steps: tuple[Step, ...] = ()
     permissions: Mapping[str, str] | None = None
     deployment_environment: Mapping[str, str] = field(default_factory=dict)
+    after_script: tuple[str, ...] = ()
+    artifact_paths: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Validate node identity and local execution overrides."""
@@ -237,6 +241,8 @@ class Node:
         ):
             message = "node timeout must be between 1 and 360 minutes"
             raise ValueError(message)
+        _validate_after_script(self.after_script, f"node {self.id}")
+        _validate_artifact_paths(self.artifact_paths, f"node {self.id}")
 
 
 @dataclass(frozen=True)
@@ -256,6 +262,8 @@ class Operation:
     steps: tuple[Step, ...] = ()
     permissions: Mapping[str, str] | None = None
     deployment_environment: Mapping[str, str] = field(default_factory=dict)
+    after_script: tuple[str, ...] = ()
+    artifact_paths: tuple[str, ...] = ()
 
     def place(self, placement: FlowNode, dependencies: DependencyPolicy) -> Node:
         """Resolve this contract at a flow-local identity."""
@@ -278,6 +286,8 @@ class Operation:
             steps=self.steps,
             permissions=self.permissions,
             deployment_environment=self.deployment_environment,
+            after_script=self.after_script,
+            artifact_paths=self.artifact_paths,
         )
 
 
@@ -575,6 +585,8 @@ def _parse_operation(name: str, data: dict[str, JsonValue]) -> Operation:
         node.steps,
         node.permissions,
         node.deployment_environment,
+        node.after_script,
+        node.artifact_paths,
     )
 
 
@@ -823,6 +835,8 @@ def _parse_node(name: str, data: dict[str, JsonValue]) -> Node:
         "steps",
         "permissions",
         "environment",
+        "after-script",
+        "artifacts",
     }
     _reject_unknown(data, known, f"node {name}")
     steps = _parse_execution_steps(data)
@@ -846,7 +860,40 @@ def _parse_node(name: str, data: dict[str, JsonValue]) -> Node:
         if "permissions" in data
         else None,
         deployment_environment=_parse_deployment_environment(data.get("environment")),
+        after_script=_parse_after_script(name, data),
+        artifact_paths=_parse_artifact_paths(name, data),
     )
+
+
+def _parse_after_script(name: str, data: dict[str, JsonValue]) -> tuple[str, ...]:
+    if "after-script" not in data:
+        return ()
+    commands = tuple(
+        JSON.string(value, f"node {name} after-script command")
+        for value in JSON.array(data["after-script"], f"node {name} after-script")
+    )
+    if not commands:
+        message = f"node {name} after-script must not be empty"
+        raise ValueError(message)
+    return commands
+
+
+def _parse_artifact_paths(name: str, data: dict[str, JsonValue]) -> tuple[str, ...]:
+    if "artifacts" not in data:
+        return ()
+    artifacts = JSON.object(data["artifacts"], f"node {name} artifacts")
+    _reject_unknown(artifacts, {"paths"}, f"node {name} artifacts")
+    if "paths" not in artifacts:
+        message = f"node {name} artifacts require a paths list"
+        raise ValueError(message)
+    paths = tuple(
+        JSON.string(value, f"node {name} artifact path")
+        for value in JSON.array(artifacts["paths"], f"node {name} artifact paths")
+    )
+    if not paths:
+        message = f"node {name} artifact paths must not be empty"
+        raise ValueError(message)
+    return paths
 
 
 def _parse_execution_steps(data: dict[str, JsonValue]) -> tuple[Step, ...]:
@@ -1163,4 +1210,46 @@ def _identifier(value: str, context: str) -> None:
 def _relative_path(value: str, context: str) -> None:
     if not value or value.startswith(("/", "\\")) or ".." in value.replace("\\", "/").split("/"):
         message = f"{context} path must be repository-relative"
+        raise ValueError(message)
+
+
+def _validate_after_script(commands: tuple[str, ...], context: str) -> None:
+    """Keep declared cleanup bounded and nonempty while ignoring cleanup proof."""
+    if len(commands) > MAX_AFTER_SCRIPT_COMMANDS:
+        message = (
+            f"{context} after-script must contain at most {MAX_AFTER_SCRIPT_COMMANDS} commands"
+        )
+        raise ValueError(message)
+    if any(not command.strip() for command in commands):
+        message = f"{context} after-script commands must not be empty"
+        raise ValueError(message)
+
+
+def _validate_artifact_paths(paths: tuple[str, ...], context: str) -> None:
+    """Declare a bounded, unique, literal list of additional report paths."""
+    if len(paths) > MAX_ARTIFACT_PATHS:
+        message = f"{context} artifact paths must contain at most {MAX_ARTIFACT_PATHS} entries"
+        raise ValueError(message)
+    if len(set(paths)) != len(paths):
+        message = f"{context} artifact paths must be unique"
+        raise ValueError(message)
+    for path in paths:
+        _artifact_path(path, f"{context} artifact path")
+
+
+def _artifact_path(value: str, context: str) -> None:
+    segments = value.split("/")
+    if (
+        not value
+        or value.startswith("/")
+        or "\\" in value
+        or any(not segment or segment in {".", ".."} for segment in segments)
+    ):
+        message = f"{context} must be a relative POSIX path without traversal"
+        raise ValueError(message)
+    if any(character in value for character in "*?[]"):
+        message = f"{context} must not contain glob wildcards"
+        raise ValueError(message)
+    if value == ".qg" or value.startswith(".qg/"):
+        message = f"{context} cannot use the reserved .qg result namespace"
         raise ValueError(message)

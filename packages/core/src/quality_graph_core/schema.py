@@ -8,6 +8,9 @@ from typing import TYPE_CHECKING, cast
 if TYPE_CHECKING:
     from quality_graph_core.result import JsonValue
 
+_ARTIFACT_PATH_SEGMENT = r"(?!\.{1,2}(?:/|$))[^/*?\[\]\\]+"
+_ARTIFACT_PATH_PATTERN = rf"^(?!\.qg(?:/|$)){_ARTIFACT_PATH_SEGMENT}(?:/{_ARTIFACT_PATH_SEGMENT})*$"
+
 
 def _object_schema(
     properties: dict[str, JsonValue],
@@ -312,6 +315,11 @@ def graph_schema_value() -> dict[str, JsonValue]:
         "minProperties": 1,
         "maxProperties": 1,
     }
+    artifact_path = _string_schema(
+        minimum=1,
+        maximum=4_096,
+        pattern=_ARTIFACT_PATH_PATTERN,
+    )
     approvals = _object_schema(
         {
             "findings": {"type": "boolean"},
@@ -359,6 +367,20 @@ def graph_schema_value() -> dict[str, JsonValue]:
             "timeout-minutes": {"type": "integer", "minimum": 1, "maximum": 360},
             "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/step"}},
             "permissions": string_mapping,
+            "after-script": {
+                **_array_schema(_string_schema(minimum=1), 100),
+                "minItems": 1,
+            },
+            "artifacts": _object_schema(
+                {
+                    "paths": {
+                        **_array_schema(artifact_path, 100),
+                        "minItems": 1,
+                        "uniqueItems": True,
+                    }
+                },
+                ("paths",),
+            ),
             "environment": {
                 "oneOf": [
                     _string_schema(minimum=1, maximum=255),

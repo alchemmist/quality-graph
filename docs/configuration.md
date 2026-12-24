@@ -141,7 +141,10 @@ Node keys are stable IDs matching `[a-z][a-z0-9-]{0,62}`. A node supports:
 - node-level `env` and `timeout-minutes`;
 - one result adapter in `results`;
 - `policy` for blocking severities and approval scopes;
-- optional failure `label` object, string, or `false`.
+- optional failure `label` object, string, or `false`;
+- optional `after-script` cleanup commands and additional `artifacts.paths` report
+  paths, currently translated by the GitLab provider (see
+  [GitLab cleanup and report artifacts](gitlab.md#cleanup-and-report-artifacts)).
 
 Validation rejects cycles, self-dependencies, unknown references, duplicate YAML keys,
 unsafe paths, mutable runtime refs, and conflicting adapters.

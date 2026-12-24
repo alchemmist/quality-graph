@@ -320,6 +320,36 @@
         }
       ],
       "properties": {
+        "after-script": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "type": "array"
+        },
+        "artifacts": {
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "items": {
+                "maxLength": 4096,
+                "minLength": 1,
+                "pattern": "^(?!\\.qg(?:/|$))(?!\\.{1,2}(?:/|$))[^/*?\\[\\]\\\\]+(?:/(?!\\.{1,2}(?:/|$))[^/*?\\[\\]\\\\]+)*$",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "paths"
+          ],
+          "type": "object"
+        },
         "env": {
           "additionalProperties": {
             "type": "string"
@@ -631,6 +661,36 @@
         }
       ],
       "properties": {
+        "after-script": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "type": "array"
+        },
+        "artifacts": {
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "items": {
+                "maxLength": 4096,
+                "minLength": 1,
+                "pattern": "^(?!\\.qg(?:/|$))(?!\\.{1,2}(?:/|$))[^/*?\\[\\]\\\\]+(?:/(?!\\.{1,2}(?:/|$))[^/*?\\[\\]\\\\]+)*$",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "paths"
+          ],
+          "type": "object"
+        },
         "diff-only": {
           "type": "boolean"
         },

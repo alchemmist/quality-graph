@@ -243,6 +243,100 @@ def test_node_label_can_explicitly_disable_inherited_management() -> None:
     assert graph.nodes[1].failing_label is False
 
 
+def test_graph_loads_node_cleanup_and_artifact_paths() -> None:
+    source = GRAPH.replace(
+        "run: make fmt-check",
+        "run: make fmt-check\n"
+        "    after-script:\n"
+        "      - docker compose -p qg-${CI_JOB_ID} down\n"
+        "      - make clean\n"
+        "    artifacts:\n"
+        "      paths:\n"
+        "        - playwright-report\n"
+        "        - reports/junit.xml",
+    )
+
+    graph = Graph.from_yaml(source)
+
+    node = graph.nodes[0]
+    assert node.after_script == ("docker compose -p qg-${CI_JOB_ID} down", "make clean")
+    assert node.artifact_paths == ("playwright-report", "reports/junit.xml")
+    assert graph.nodes[1].after_script == ()
+    assert graph.nodes[1].artifact_paths == ()
+
+
+@pytest.mark.parametrize(
+    ("declaration", "message"),
+    [
+        ("after-script: []", "must not be empty"),
+        ('after-script: [""]', "commands must not be empty"),
+        ('after-script: ["   "]', "commands must not be empty"),
+        ("after-script: docker compose down", "must be an array"),
+        ("after-script: [42]", "must be a string"),
+        ("artifacts: {}", "require a paths list"),
+        ("artifacts: {paths: []}", "must not be empty"),
+        ("artifacts: {retention: 7}", "unknown fields"),
+        ("artifacts: {paths: [reports, reports]}", "must be unique"),
+        ("artifacts: {paths: [/reports]}", "relative POSIX path"),
+        ("artifacts: {paths: [../reports]}", "relative POSIX path"),
+        ("artifacts: {paths: [./reports]}", "relative POSIX path"),
+        ("artifacts: {paths: [reports/]}", "relative POSIX path"),
+        ("artifacts: {paths: [reports//x]}", "relative POSIX path"),
+        ('artifacts: {paths: ["reports\\\\x"]}', "relative POSIX path"),
+        ('artifacts: {paths: [""]}', "relative POSIX path"),
+        ('artifacts: {paths: ["reports/*.json"]}', "glob wildcards"),
+        ('artifacts: {paths: ["report?"]}', "glob wildcards"),
+        ("artifacts: {paths: [.qg]}", "reserved .qg"),
+        ("artifacts: {paths: [.qg/results/mr/format.json]}", "reserved .qg"),
+    ],
+)
+def test_graph_rejects_invalid_cleanup_and_artifact_declarations(
+    declaration: str, message: str
+) -> None:
+    source = GRAPH.replace("run: make fmt-check", f"run: make fmt-check\n    {declaration}")
+
+    with pytest.raises((TypeError, ValueError), match=message):
+        Graph.from_yaml(source)
+
+
+def test_graph_bounds_cleanup_and_artifact_declaration_size() -> None:
+    paths = ", ".join(f'"report-{index}"' for index in range(101))
+    commands = ", ".join(f'"echo {index}"' for index in range(101))
+
+    with pytest.raises(ValueError, match="at most 100 entries"):
+        Graph.from_yaml(
+            GRAPH.replace(
+                "run: make fmt-check", f"run: make fmt-check\n    artifacts: {{paths: [{paths}]}}"
+            )
+        )
+    with pytest.raises(ValueError, match="at most 100 commands"):
+        Graph.from_yaml(
+            GRAPH.replace(
+                "run: make fmt-check", f"run: make fmt-check\n    after-script: [{commands}]"
+            )
+        )
+
+
+def test_node_model_validates_cleanup_and_artifact_paths() -> None:
+    node = Node("test", "Tests", Step(run="make test"))
+
+    assert node.after_script == ()
+    assert node.artifact_paths == ()
+    assert Node(
+        "test", "Tests", Step(run="make test"), after_script=("true",), artifact_paths=("r",)
+    )
+    with pytest.raises(ValueError, match="commands must not be empty"):
+        Node("test", "Tests", Step(run="make test"), after_script=("",))
+    with pytest.raises(ValueError, match="relative POSIX path"):
+        Node("test", "Tests", Step(run="make test"), artifact_paths=("../reports",))
+    with pytest.raises(ValueError, match="glob wildcards"):
+        Node("test", "Tests", Step(run="make test"), artifact_paths=("reports/*",))
+    with pytest.raises(ValueError, match=r"reserved \.qg"):
+        Node("test", "Tests", Step(run="make test"), artifact_paths=(".qg/results/x.json",))
+    with pytest.raises(ValueError, match="must be unique"):
+        Node("test", "Tests", Step(run="make test"), artifact_paths=("reports", "reports"))
+
+
 @pytest.mark.parametrize(
     ("source", "message"),
     [

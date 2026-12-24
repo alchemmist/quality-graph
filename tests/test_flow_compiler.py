@@ -34,6 +34,17 @@ SOURCE = (
 )
 
 
+def test_github_rejects_cleanup_and_artifacts_declared_on_operations() -> None:
+    source = SOURCE.replace(
+        "operations: {lint: {run: make lint}, test: {run: make test}}",
+        "operations: {lint: {run: make lint, artifacts: {paths: [playwright-report]}}, "
+        "test: {run: make test, after-script: [docker compose down]}}",
+    )
+
+    with pytest.raises(ValueError, match="does not support node after-script"):
+        compile_graph(Graph.from_yaml(source))
+
+
 def test_compile_explicit_flows_separates_execution_and_release_contract() -> None:
     compiled = compile_graph(Graph.from_yaml(SOURCE))
     files = {str(item.path): item.content for item in compiled.files}

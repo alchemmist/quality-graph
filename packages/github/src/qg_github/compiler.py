@@ -300,6 +300,9 @@ def _validate_node_contract(node: Node, profile: Profile, *, allow_write: bool) 
     if node.deployment_environment and not allow_write:
         message = "deployment environments are only allowed in release flows"
         raise ValueError(message)
+    if node.after_script or node.artifact_paths:
+        message = "GitHub does not support node after-script or artifact path declarations"
+        raise ValueError(message)
     for step in node.steps or (node.step,):
         _validate_step(step)
 

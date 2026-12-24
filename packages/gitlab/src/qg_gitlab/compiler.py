@@ -182,13 +182,15 @@ def _execution_job(
         "rules": [{"if": rule}],
         "needs": [job_name(flow_id, need) for need in node.needs],
         "script": [f"qg-gitlab execute --flow {flow_id} --node {node.id}"],
-        "artifacts": {
-            "when": "always",
-            "paths": [f".qg/results/{flow_id}/{node.id}.json"],
-            "expire_in": "7 days",
-        },
-        "interruptible": True,
     }
+    if node.after_script:
+        item["after_script"] = list(node.after_script)
+    item["artifacts"] = {
+        "when": "always",
+        "paths": [f".qg/results/{flow_id}/{node.id}.json", *node.artifact_paths],
+        "expire_in": "7 days",
+    }
+    item["interruptible"] = True
     if profile.container:
         item["image"] = profile.container
     timeout = node.timeout_minutes or profile.timeout_minutes
