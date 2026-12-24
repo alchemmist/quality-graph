@@ -214,3 +214,12 @@ releases, and rejects initial `.0` releases because they are not fully patched. 
 planning an instance upgrade, rehearse the upgrade, required stops and restore on
 staging first, and rerun the doctor against the upgraded instance before the next
 publication cycle.
+
+## Existing consumer pipelines
+
+Run the doctor only from a reviewed, trusted checkout. Verify the declared
+`server-url` and `api-url` before supplying credentials. An explicit `--api-url`
+override must use the instance hostname. In jobs-only mode the doctor verifies
+one unconditional `include: [{local: .qg/gitlab-ci.yml}]` and no root `qg:` job
+redefinitions at the protected revision. More complex include chains are blocked,
+not resolved. This check does not replace GitLab CI Lint or a staging MR.

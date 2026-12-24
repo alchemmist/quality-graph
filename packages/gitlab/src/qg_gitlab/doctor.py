@@ -19,6 +19,7 @@ import yaml
 
 from qg_gitlab.api import GitLabError, HttpGitLab, integer, object_value, string
 from qg_gitlab.compiler import (
+    GENERATED_HEADER,
     RUNTIME_VERSION,
     compile_graph,
     configuration,
@@ -42,10 +43,21 @@ DECLARATION_FILE = "qg.yaml"
 MANIFEST_PATH = ".qg/gitlab.json"
 PUBLISHER_PATH = ".qg/gitlab-publisher.yml"
 SERVICE_CI_PATH = ".gitlab-ci.yml"
+ADMITTED_FILES = frozenset(
+    {
+        DECLARATION_FILE,
+        MANIFEST_PATH,
+        PUBLISHER_PATH,
+        ".gitlab-ci.yml",
+        ".qg/gitlab-ci.yml",
+    }
+)
+REF_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
 PUBLISH_COMMAND = ["qg-gitlab publish"]
 RUNTIME_PIN = f"quality-graph-gitlab=={RUNTIME_VERSION}"
 RUNNER_ATTESTATION = "runner-isolation"
 CONTROL_ATTESTATION = "secret-controls"
+ALL_ATTESTATIONS = frozenset({RUNNER_ATTESTATION, CONTROL_ATTESTATION})
 EXIT_BLOCKED = 1
 EXIT_UNKNOWN = 2
 DETAIL_LIMIT = 300
@@ -78,6 +90,11 @@ RE_OPERATOR_LOGIN = (
 RE_ORIGIN = (
     "Use an HTTPS server-url, or a loopback laboratory host, so the operator token is never sent "
     "without transport security; the doctor ignores QG_GITLAB_INSECURE_HTTP_HOST."
+)
+RE_API_ORIGIN = (
+    "Remove --api-url, or name the declared instance host with it. Without the override every "
+    "read goes to the api-url declared by the trusted checkout, so the operator token reaches "
+    "exactly one trusted peer; the flag is the only way to name a different one."
 )
 RE_IDENTITY = "GitLab answered with a different identity than requested; verify the numeric ID."
 RE_READ = (
@@ -249,7 +266,13 @@ def _parser() -> argparse.ArgumentParser:
         default=OPERATOR_VARIABLE,
         help="environment variable holding the short-lived operator token",
     )
-    result.add_argument("--api-url", help="API origin override, otherwise the declared api-url")
+    result.add_argument(
+        "--api-url",
+        help=(
+            "explicitly trusted API origin; defaults to the declared api-url or server-url, and "
+            "overrides the declared value only with an explicit operator flag"
+        ),
+    )
     result.add_argument(
         "--attest-runner-isolation",
         action="store_true",
@@ -269,8 +292,12 @@ def _run(options: Options, transport: httpx.BaseTransport | None) -> Report:
     if not isinstance(resolved, Plan):
         return _early_report("-", "-", "not qualified", resolved)
     plan = resolved
-    server = string(plan.settings["server-url"], "server URL")
-    api_url = _effective_api_url(options, plan)
+    server = _canonical(string(plan.settings["server-url"], "server URL"))
+    # The connection is made to the canonical origin, so the host this function decides to trust,
+    # the host the certificate is validated against, and the host named in the report are one and
+    # the same string: no userinfo, port alias, letter case or trailing dot can move the operator
+    # token to a peer that was never named.
+    api_url = _canonical(_effective_api_url(options, plan))
     declaration = _declaration_label(plan)
     token = os.environ.get(options.token_environment, "")
     if not token:
@@ -289,7 +316,22 @@ def _run(options: Options, transport: httpx.BaseTransport | None) -> Report:
         return _early_report(
             server, api_url, declaration, _blocked("api-origin", origin, RE_ORIGIN)
         )
+    if options.api_url is not None and _host(api_url) != _host(server):
+        return _early_report(
+            server,
+            api_url,
+            declaration,
+            _blocked(
+                "api-origin",
+                f"--api-url {api_url} would send the operator token to {_host(api_url)}, which "
+                f"is not the declared instance host {_host(server)}",
+                RE_API_ORIGIN,
+            ),
+        )
     try:
+        # The connection uses the canonical origins, so the host this decision was made about is the
+        # host the operator token is sent to, with no userinfo, port alias, case or trailing dot
+        # left to redirect it.
         with HttpGitLab(server, token, api_url=api_url, transport=transport) as api:
             return Preflight(api, plan, options).report()
     except ValueError as error:
@@ -340,26 +382,80 @@ def _effective_api_url(options: Options, plan: Plan) -> str:
 
 
 def _origin_problem(server: str, api_url: str | None) -> str | None:
-    """Reject any origin the preflight would not trust with the operator token."""
+    """
+    Reject any origin the preflight would not trust with the operator token.
+
+    A reported URL has its userinfo removed, so an override that carries a password cannot leak it
+    into the report, and the host is canonicalized so a trailing dot or mixed case cannot turn one
+    host into two different security decisions.
+    """
     for value in (server, api_url):
         if value is None or value == "-":
             continue
-        parsed = urllib.parse.urlsplit(value)
-        host = parsed.hostname or ""
+        parsed = httpx.URL(value)
+        host = _host(value)
         try:
             loopback = ipaddress.ip_address(host).is_loopback
         except ValueError:
             loopback = host == "localhost"
         if parsed.scheme != "https" and not loopback:
-            return f"{value} does not use HTTPS or a loopback host"
+            return f"{_display(value)} does not use HTTPS or a loopback host"
     return None
 
 
+def _display(value: str) -> str:
+    """
+    Render one URL for the report without the userinfo it may carry.
+
+    The token is sent to the host the client connects to, never to a username written into the URL,
+    so the report drops userinfo: an operator can read back the destination without the report ever
+    echoing a credential that was pasted into the override.
+    """
+    parsed = httpx.URL(value)
+    return str(parsed.copy_with(username=None, password=None, query=None, fragment=None))
+
+
+def _canonical(value: str) -> str:
+    """
+    Rewrite one validated URL to the exact origin the client will connect to.
+
+    Credentials are dropped and the host is casefolded with any trailing dot removed, so the host
+    the trust decision was made about, the host the certificate is validated against, and the host
+    the report names are one and the same string. The port is kept exactly as declared, because a
+    port is part of the peer an operator chose to reach.
+    """
+    parsed = urllib.parse.urlsplit(value)
+    host = _host(value)
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = f"{host}:{parsed.port}" if parsed.port is not None else host
+    rebuilt = urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+    return rebuilt.rstrip("/")
+
+
+def _host(value: str) -> str:
+    """
+    Render the host one URL would carry the operator token to.
+
+    The token authenticates the operator to one peer, so the identity that matters is the host the
+    client actually connects to. Credentials, ports, letter casing and trailing dots are normalized
+    away, because a client cannot pin a name different from the peer it reached and the peer
+    presents one certificate for that host. Scheme is not compared, so a loopback laboratory host
+    stays usable; transport security itself is qualified separately by ``_origin_problem``.
+    """
+    return (httpx.URL(value).host or "").rstrip(".").casefold()
+
+
 def _early_report(server: str, api_url: str, declaration: str, check: Check) -> Report:
-    """Report one blocking capability without contacting the instance."""
+    """
+    Report one blocking capability without contacting the instance.
+
+    Every early report names the effective API URL, because an operator who typed an override must
+    be able to read back exactly where the operator token would have gone.
+    """
     return Report(
         server,
-        api_url,
+        _display(api_url),
         (
             ("server version", "not reported"),
             ("consumer project", "not reported"),
@@ -434,10 +530,42 @@ def _tags(settings: Mapping[str, JsonValue], key: str) -> str:
     return ", ".join(tags)
 
 
-def _raw_path(project: int, path: str, ref: str) -> str:
-    """Encode one repository file read pinned to an exact commit."""
+def _generated_ci_problem(api: HttpGitLab, project: int, sha: str | None, path: str) -> str | None:
+    """Verify a direct, unconditional local include at the protected revision."""
+    if path == SERVICE_CI_PATH:
+        return None
+    if sha is None:
+        return "consumer branch revision is unverified"
+    try:
+        root = yaml.safe_load(api.download(_raw_path(project, SERVICE_CI_PATH, sha)))
+    except READ_FAILURES:
+        return "cannot read the protected consumer root CI file"
+    if not isinstance(root, dict) or any(str(key).startswith("qg:") for key in root):
+        return "invalid root CI or overlapping qg: jobs"
+    includes = root.get("include")
+    entries = includes if isinstance(includes, list) else [includes]
+    if entries == [{"local": path}] or entries == [{"local": "/" + path}]:
+        return None
+    return f"verify a single unconditional local include of {path} in {SERVICE_CI_PATH}"
+
+
+def _raw_path(project: int, path: str, sha: str) -> str:
+    """
+    Encode one repository file read pinned to an exact commit.
+
+    Every read is pinned to a full commit SHA that this preflight read from a branch it already
+    verified is protected, and to a compiler-owned path, so neither a branch name nor a chosen file
+    path can move a comparison onto a different revision or file. A rejected read is reported by
+    the check that asked for it, never as a match.
+    """
+    if REF_RE.fullmatch(sha) is None:
+        message = f"{sha} is not a full commit SHA, so a file read cannot be pinned to it"
+        raise ValueError(message)
+    if path not in ADMITTED_FILES:
+        message = f"{path} is not a Quality Graph generated file, so it is not read"
+        raise ValueError(message)
     quoted = urllib.parse.quote(path, safe="")
-    return f"/projects/{project}/repository/files/{quoted}/raw?ref={ref}"
+    return f"/projects/{project}/repository/files/{quoted}/raw?ref={sha}"
 
 
 def _branch_problems(value: Mapping[str, JsonValue]) -> list[str]:
@@ -602,12 +730,21 @@ class Preflight:
             self.options.consumer_project,
             self._declared_branch(),
         )
+
         service_branch, service_sha = self._branch(
             "service-branch-protection",
             self.options.service_project,
             _string_field(service, "default_branch"),
         )
-        deployed_publisher, publisher_payload = self._publisher_deployed(service_sha)
+        # A check that did not pass hands back no revision, so a malformed branch document cannot
+        # steer a later read: every file read is pinned to a commit this preflight verified at the
+        # head of a protected branch, whatever the branch response claimed.
+        consumer_sha = consumer_sha if consumer_branch.status is Status.PASS else None
+        service_sha = service_sha if service_branch.status is Status.PASS else None
+        ci_layout = _generated_ci_problem(
+            self.api, self.options.consumer_project, consumer_sha, self._ci_path()
+        )
+        deployed_publisher, publisher_payload = self._publisher_deployed(service_sha, ci_layout)
         checks = (
             self._origin_check(),
             version_check,
@@ -624,11 +761,15 @@ class Preflight:
             shared_runners_check,
             consumer_branch,
             self._declaration_deployed("consumer-declaration-deployed", consumer_sha),
-            self._generated_deployed(
-                "consumer-ci-deployed",
-                consumer_sha,
-                self._ci_path(),
-                self._generated(self._ci_path()),
+            (
+                _blocked("consumer-ci-deployed", ci_layout, RE_DECLARATION)
+                if ci_layout is not None
+                else self._generated_deployed(
+                    "consumer-ci-deployed",
+                    consumer_sha,
+                    self._ci_path(),
+                    self._generated(self._ci_path()),
+                )
             ),
             self._generated_deployed(
                 "consumer-manifest-deployed",
@@ -858,12 +999,14 @@ class Preflight:
         except READ_FAILURES as error:
             return _blocked(capability, _describe(error), RE_READ), None
         problems = _branch_problems(value)
+        if REF_RE.fullmatch(sha) is None:
+            problems.append(f"{sha} is not a full commit SHA, so no file read can be pinned to it")
         if problems:
             return _blocked(
                 capability,
                 f"branch {branch}: {'; '.join(problems)}",
                 RE_BRANCH_PROTECTION,
-            ), sha
+            ), None
         return Check(
             capability,
             Status.PASS,
@@ -871,9 +1014,14 @@ class Preflight:
         ), sha
 
     def _declaration_deployed(self, capability: str, sha: str | None) -> Check:
-        """Compare the deployed declaration with the trusted local declaration."""
+        """
+        Compare the deployed declaration with the trusted local declaration.
+
+        The head SHA is re-qualified before any read: only a protected branch that reported a full
+        commit SHA may pin a file read, so an unchecked revision can never be reported as a match.
+        """
         project = self.options.consumer_project
-        if sha is None:
+        if sha is None or REF_RE.fullmatch(sha) is None:
             return _prerequisite(capability, "consumer-branch-protection")
         try:
             source = self.api.download(_raw_path(project, DECLARATION_FILE, sha)).decode()
@@ -903,12 +1051,18 @@ class Preflight:
         self, capability: str, sha: str | None, path: str, expected: str | None
     ) -> Check:
         """Compare one deployed generated file with the compiler output."""
-        if sha is None:
+        if sha is None or REF_RE.fullmatch(sha) is None:
             return _prerequisite(capability, "consumer-branch-protection")
         if expected is None:
             return _blocked(
                 capability,
                 f"the compiler did not generate {path}",
+                RE_DECLARATION,
+            )
+        if path.endswith(".yml") and not expected.startswith(GENERATED_HEADER):
+            return _blocked(
+                capability,
+                f"the generated {path} does not carry the Quality Graph overwrite marker",
                 RE_DECLARATION,
             )
         try:
@@ -927,11 +1081,15 @@ class Preflight:
             )
         return Check(capability, Status.PASS, f"the deployed {path} matches the generated file")
 
-    def _publisher_deployed(self, sha: str | None) -> tuple[Check, bytes | None]:
+    def _publisher_deployed(
+        self, sha: str | None, unresolved: str | None
+    ) -> tuple[Check, bytes | None]:
         """Read the deployed service CI and compare it with the generated publisher."""
         capability = "service-publisher-deployed"
         expected = self._generated(PUBLISHER_PATH)
-        if sha is None:
+        if unresolved is not None:
+            return _blocked(capability, unresolved, RE_DECLARATION), None
+        if sha is None or REF_RE.fullmatch(sha) is None:
             return _prerequisite(capability, "service-branch-protection"), None
         if expected is None:
             return _blocked(
