@@ -63,6 +63,7 @@ from scripts.gitlab_versions import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+    from types import TracebackType
 
     from quality_graph_core.result import JsonValue
 
@@ -162,7 +163,7 @@ def definition_path(pinned: GitLabRelease) -> Path:
     return STATE / "definitions" / f"gitlab-{pinned.ce_version}.yml"
 
 
-def active_pin() -> dict[str, object]:
+def active_pin() -> dict[str, JsonValue]:
     """Report which release pair the laboratory is currently pinned to."""
     path = STATE / "pin.json"
     if not path.is_file():
@@ -209,7 +210,7 @@ def active_server() -> str:
     return f"http://127.0.0.1:{active_port()}"
 
 
-def write_state(path: Path, value: object) -> None:
+def write_state(path: Path, value: JsonValue) -> None:
     """Persist one laboratory artifact with private permissions."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
@@ -253,7 +254,12 @@ class ProbeClient:
         """Support the probe context manager."""
         return self
 
-    def __exit__(self, *exception: object) -> None:
+    def __exit__(
+        self,
+        _kind: type[BaseException] | None,
+        _error: BaseException | None,
+        _traceback: TracebackType | None,
+    ) -> None:
         """Release the probe connection."""
         self.client.close()
 
@@ -368,7 +374,12 @@ class LabClient:
         """Support the seeding context manager without opening anything early."""
         return self
 
-    def __exit__(self, *exception: object) -> None:
+    def __exit__(
+        self,
+        _kind: type[BaseException] | None,
+        _error: BaseException | None,
+        _traceback: TracebackType | None,
+    ) -> None:
         """Release the seeding connection."""
         self.client.close()
 
@@ -701,7 +712,7 @@ def seed() -> None:
         team = client.group("team", group)
         consumer = client.project("consumer", team)
         publisher = client.project("publisher", team)
-        values = {
+        values: dict[str, JsonValue] = {
             "server": active_server(),
             "internal_server": INTERNAL_SERVER,
             "consumer": consumer,
@@ -807,7 +818,7 @@ def _allow_internal_webhook_target(client: LabClient) -> None:
         raise RuntimeError(message)
 
 
-def probe(project: str | None = None) -> dict[str, object]:
+def probe(project: str | None = None) -> dict[str, JsonValue]:
     """
     Report which private-project reads a ``CI_JOB_TOKEN`` can actually perform.
 
@@ -843,12 +854,15 @@ def probe(project: str | None = None) -> dict[str, object]:
         sentinel_capability(observed),
         (_publisher_identity(records),),
     )
-    result = report(f"{pinned.ce_version}+runner-{pinned.runner_version}", capabilities)
+    result = cast(
+        "dict[str, JsonValue]",
+        report(f"{pinned.ce_version}+runner-{pinned.runner_version}", capabilities),
+    )
     write_state(STATE / f"probe-{pinned.ce_version}.json", result)
     return result
 
 
-def _probe_marker_bodies(records: dict[str, object]) -> dict[str, str]:
+def _probe_marker_bodies(records: dict[str, JsonValue]) -> dict[str, str]:
     """
     Rebuild the marker bodies that a job token must be able to read back.
 
@@ -927,7 +941,7 @@ def _read_probes(
 
 def _sentinel_probe(
     client: ProbeClient,
-    records: dict[str, object],
+    records: dict[str, JsonValue],
 ) -> ProbeResult:
     """
     Require proof that a trigger-supplied pipeline variable cannot be overridden.
@@ -946,7 +960,7 @@ def _sentinel_probe(
     )
 
 
-def _publisher_identity(records: dict[str, object]) -> Capability:
+def _publisher_identity(records: dict[str, JsonValue]) -> Capability:
     """
     Report whether the laboratory recorded which identity published the markers.
 
@@ -970,7 +984,7 @@ def _publisher_identity(records: dict[str, object]) -> Capability:
 
 
 def _probe_target(
-    records: dict[str, object],
+    records: dict[str, JsonValue],
     pinned: GitLabRelease,
     requested: str | None,
 ) -> int:
@@ -996,14 +1010,14 @@ def _job_token() -> str | None:
     return path.read_text().strip() if path.is_file() else None
 
 
-def _optional_integer(value: object) -> int | None:
+def _optional_integer(value: JsonValue) -> int | None:
     """Read one laboratory artifact as an integer identity when one was recorded."""
     if isinstance(value, int) and not isinstance(value, bool):
         return value
     return None
 
 
-def _integer(value: object, label: str) -> int:
+def _integer(value: JsonValue, label: str) -> int:
     """Require a laboratory artifact to carry an integer identity."""
     if not isinstance(value, int) or isinstance(value, bool):
         message = f"laboratory state has no integer {label}"
@@ -1170,7 +1184,7 @@ def _digests(entries: Sequence[str]) -> dict[str, str]:
     return resolved
 
 
-def _report(result: dict[str, object]) -> int:
+def _report(result: dict[str, JsonValue]) -> int:
     """Print one capability report and signal whether publication is qualified."""
     sys.stdout.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
     return 0 if result.get("verdict") == PASS else 1
