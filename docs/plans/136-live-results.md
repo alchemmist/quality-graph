@@ -85,10 +85,13 @@ during the poll.
 - After the core fix in commit `0f6f79c` ("Stop node approvals from overriding
   command failures", LAB-09), the retest ran against MR !6, pipeline 181:
   the pipeline failed as expected, confirming command failures now survive
-  whole-node approval. MR !7 head 243 then exercised the same scenario on a
-  new head with the fix deployed. The captured retest log ends at `..F` (two
-  tests passed, then the log was cut before the third test's outcome or the
-  run summary, so its final result is not recorded here).
+  whole-node approval. MR !7 successfully switched its summary to pipeline 243 on a new head.
+- The fork test passed (MR !10, parent pipeline 326). Cancellation initially
+  timed out before execution: two push pipelines occupied the single runner
+  with the same 120-second delay. With the delay restricted to MR jobs, the
+  test waited for a running verify job and canceled pipeline 369 in MR !12.
+  Both GitLab and the bot reported `canceled`. All nine scenarios passed
+  across the initial and targeted reruns, not in one uninterrupted run.
 
 ### HTTPS GET proxy doctor
 
