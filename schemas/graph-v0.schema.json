@@ -16,35 +16,10 @@
           "minLength": 0,
           "type": "string"
         },
-        "execution": {
-          "minLength": 0,
-          "pattern": "^[a-z][a-z0-9-]{0,62}$",
-          "type": "string"
-        },
         "nodes": {
           "additionalProperties": {
             "additionalProperties": false,
             "properties": {
-              "checkpoint": {
-                "additionalProperties": false,
-                "properties": {
-                  "approval": {
-                    "type": "boolean"
-                  },
-                  "environment": {
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "observation-seconds": {
-                    "minimum": 0,
-                    "type": "integer"
-                  }
-                },
-                "required": [
-                  "environment"
-                ],
-                "type": "object"
-              },
               "needs": {
                 "items": {
                   "minLength": 0,
@@ -109,101 +84,6 @@
               },
               "required": [
                 "push"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "push": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "tags": {
-                      "items": {
-                        "maxLength": 255,
-                        "minLength": 1,
-                        "type": "string"
-                      },
-                      "maxItems": 100,
-                      "minItems": 1,
-                      "type": "array",
-                      "uniqueItems": true
-                    }
-                  },
-                  "required": [
-                    "tags"
-                  ],
-                  "type": "object"
-                }
-              },
-              "required": [
-                "push"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "workflow-dispatch": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "inputs": {
-                      "additionalProperties": {
-                        "additionalProperties": false,
-                        "properties": {
-                          "default": {
-                            "type": [
-                              "string",
-                              "boolean",
-                              "number"
-                            ]
-                          },
-                          "description": {
-                            "minLength": 0,
-                            "type": "string"
-                          },
-                          "options": {
-                            "items": {
-                              "type": "string"
-                            },
-                            "minItems": 1,
-                            "type": "array",
-                            "uniqueItems": true
-                          },
-                          "required": {
-                            "type": "boolean"
-                          },
-                          "type": {
-                            "enum": [
-                              "string",
-                              "boolean",
-                              "number",
-                              "choice",
-                              "environment"
-                            ],
-                            "minLength": 0,
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "type"
-                        ],
-                        "type": "object"
-                      },
-                      "propertyNames": {
-                        "minLength": 0,
-                        "pattern": "^[a-z][a-z0-9-]{0,62}$",
-                        "type": "string"
-                      },
-                      "type": "object"
-                    }
-                  },
-                  "required": [],
-                  "type": "object"
-                }
-              },
-              "required": [
-                "workflow-dispatch"
               ],
               "type": "object"
             }
@@ -355,33 +235,6 @@
             "type": "string"
           },
           "type": "object"
-        },
-        "environment": {
-          "oneOf": [
-            {
-              "maxLength": 255,
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "name": {
-                  "maxLength": 255,
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "url": {
-                  "minLength": 1,
-                  "type": "string"
-                }
-              },
-              "required": [
-                "name"
-              ],
-              "type": "object"
-            }
-          ]
         },
         "events": {
           "items": {
@@ -699,33 +552,6 @@
             "type": "string"
           },
           "type": "object"
-        },
-        "environment": {
-          "oneOf": [
-            {
-              "maxLength": 255,
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "name": {
-                  "maxLength": 255,
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "url": {
-                  "minLength": 1,
-                  "type": "string"
-                }
-              },
-              "required": [
-                "name"
-              ],
-              "type": "object"
-            }
-          ]
         },
         "items": {
           "items": {

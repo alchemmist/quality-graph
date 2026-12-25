@@ -76,7 +76,7 @@ class CollectionRequest:
         summary = environment.get("GITHUB_STEP_SUMMARY")
         provenance = _provenance(environment, event)
         presentation = environment.get("QG_PRESENTATION") or "github-pr"
-        if presentation not in {"github-pr", "none", "release"}:
+        if presentation not in {"github-pr", "none"}:
             message = f"unsupported collection presentation: {presentation}"
             raise ValueError(message)
         context = AdapterContext(

@@ -381,18 +381,6 @@ def graph_schema_value() -> dict[str, JsonValue]:
                 },
                 ("paths",),
             ),
-            "environment": {
-                "oneOf": [
-                    _string_schema(minimum=1, maximum=255),
-                    _object_schema(
-                        {
-                            "name": _string_schema(minimum=1, maximum=255),
-                            "url": _string_schema(minimum=1),
-                        },
-                        ("name",),
-                    ),
-                ]
-            },
         }
     )
     node = _object_schema(node_properties, ())
@@ -520,42 +508,11 @@ def graph_schema_value() -> dict[str, JsonValue]:
 def _flow_schema(identifier: dict[str, JsonValue]) -> dict[str, JsonValue]:
     branches = _array_schema(_string_schema(minimum=1, maximum=255), 100)
     branches.update({"minItems": 1, "uniqueItems": True})
-    dispatch_input = _object_schema(
-        {
-            "type": _string_schema(enum=("string", "boolean", "number", "choice", "environment")),
-            "description": _string_schema(),
-            "required": {"type": "boolean"},
-            "default": {"type": ["string", "boolean", "number"]},
-            "options": {
-                "type": "array",
-                "items": {"type": "string"},
-                "minItems": 1,
-                "uniqueItems": True,
-            },
-        },
-        ("type",),
-    )
     trigger: dict[str, JsonValue] = {
         "oneOf": [
             _string_schema(pattern=r"^(?!push$)[a-z][a-z0-9-]{0,62}$"),
             _object_schema(
                 {"push": _object_schema({"branches": branches}, ("branches",))}, ("push",)
-            ),
-            _object_schema({"push": _object_schema({"tags": branches}, ("tags",))}, ("push",)),
-            _object_schema(
-                {
-                    "workflow-dispatch": _object_schema(
-                        {
-                            "inputs": {
-                                "type": "object",
-                                "propertyNames": identifier,
-                                "additionalProperties": dispatch_input,
-                            }
-                        },
-                        (),
-                    )
-                },
-                ("workflow-dispatch",),
             ),
         ]
     }
@@ -563,14 +520,6 @@ def _flow_schema(identifier: dict[str, JsonValue]) -> dict[str, JsonValue]:
         {
             "operation": identifier,
             "needs": {"type": "array", "items": identifier, "uniqueItems": True},
-            "checkpoint": _object_schema(
-                {
-                    "environment": _string_schema(minimum=1),
-                    "approval": {"type": "boolean"},
-                    "observation-seconds": {"type": "integer", "minimum": 0},
-                },
-                ("environment",),
-            ),
         },
         (),
     )
@@ -580,7 +529,6 @@ def _flow_schema(identifier: dict[str, JsonValue]) -> dict[str, JsonValue]:
             "dependencies": _string_schema(enum=("graph", "none")),
             "presentation": identifier,
             "concurrency": identifier,
-            "execution": identifier,
             "nodes": {
                 "type": "object",
                 "minProperties": 1,

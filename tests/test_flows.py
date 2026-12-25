@@ -6,8 +6,8 @@ from typing import cast
 import pytest
 import yaml
 
-from qg_github.compiler import CAPABILITIES
-from quality_graph_core.graph import FlowNode, Graph
+from qg_github.compiler import CAPABILITIES, compile_graph
+from quality_graph_core.graph import FlowNode, Graph, Step
 from quality_graph_core.result import JsonValue, Provenance
 from tests.test_flow_compiler import SOURCE
 
@@ -27,21 +27,14 @@ def test_operation_reuse_keeps_flow_membership_and_dependencies_separate() -> No
         "  main:\n"
         "    trigger: {push: {branches: [main]}}\n"
         "    nodes: {lint: {}}\n"
-        "  release:\n"
-        "    trigger: workflow-dispatch\n"
-        "    concurrency: production\n"
-        "    presentation: release\n"
-        "    nodes: {verify: {operation: lint}}\n"
     )
 
     assert len(graph.operations) == 2
     review = graph.for_flow("review")
     main = graph.for_flow("main")
-    release = graph.for_flow("release")
     assert review.nodes[1].needs == ("format",)
-    assert review.nodes[1].step == main.nodes[0].step == release.nodes[0].step
+    assert review.nodes[1].step == main.nodes[0].step
     assert main.nodes[0].needs == ()
-    assert [node.id for node in release.nodes] == ["verify"]
 
 
 def test_operation_cleanup_and_artifacts_follow_every_placement() -> None:
@@ -83,7 +76,7 @@ def test_operation_cleanup_and_artifacts_follow_every_placement() -> None:
         (("flows", "main", "nodes", "lint", "needs"), ["test"], "cycle"),
         (("flows", "main", "nodes", "lint", "needs"), ["lint"], "exclude itself"),
         (("flows", "main", "presentation"), "github-pr", "incompatible"),
-        (("flows", "review", "presentation"), "release", "incompatible"),
+        (("flows", "review", "presentation"), "release", "unsupported presentation"),
         (("flows", "main", "presentation"), "other", "unsupported presentation"),
         (("flows", "main", "dependencies"), "parallel", "DependencyPolicy"),
         (("flows", "main", "trigger"), "push", "trigger must"),
@@ -94,22 +87,13 @@ def test_operation_cleanup_and_artifacts_follow_every_placement() -> None:
         (
             ("flows", "main", "nodes", "lint", "checkpoint"),
             {"environment": "production"},
-            "only supported",
+            "unknown fields",
         ),
-        (("flows", "release", "concurrency"), "", "exclusive concurrency"),
-        (("flows", "release", "concurrency"), "Production", "concurrency lane"),
-        (("flows", "release", "dependencies"), "none", "graph dependencies"),
-        (("flows", "release", "nodes", "test", "checkpoint"), {"environment": " "}, "not be empty"),
-        (
-            ("flows", "release", "nodes", "test", "checkpoint"),
-            {"environment": "prestable", "observation-seconds": -1},
-            "not be negative",
-        ),
-        (
-            ("flows", "release", "nodes", "test", "checkpoint"),
-            {"environment": "prestable", "approval": "yes"},
-            "boolean",
-        ),
+        (("flows", "main", "concurrency"), "Production", "concurrency lane"),
+        (("flows", "main", "trigger"), {"push": {"tags": ["v*"]}}, "unknown fields"),
+        (("flows", "main", "trigger"), "workflow-dispatch", "unsupported flow trigger"),
+        (("operations", "lint", "environment"), "prod", "unknown fields"),
+        (("operations", "lint", "permissions"), {"contents": "write"}, "none or read"),
         (("flows", "main", "nodes", "lint", "run"), "make other", "unknown fields"),
     ],
 )
@@ -124,60 +108,7 @@ def test_flow_validation_rejects_ambiguous_or_unsafe_declarations(
         target = cast("dict[str, JsonValue]", target[key])
     target[path[-1]] = value
     with pytest.raises((ValueError, TypeError), match=message):
-        CAPABILITIES.validate(Graph.from_yaml(yaml.safe_dump(declaration)))
-
-
-@pytest.mark.parametrize(
-    "inputs",
-    [
-        {"version": {"type": "string", "default": "v1"}},
-        {"dry-run": {"type": "boolean", "default": False}},
-        {"attempts": {"type": "number", "default": 2}},
-        {"lane": {"type": "choice", "options": ["canary", "stable"], "default": "canary"}},
-        {"target": {"type": "environment", "required": True}},
-    ],
-)
-def test_release_inputs_preserve_typed_contracts(inputs: dict[str, JsonValue]) -> None:
-    source = SOURCE.replace(
-        "trigger: workflow-dispatch",
-        "trigger: "
-        + yaml.safe_dump(
-            {"workflow-dispatch": {"inputs": inputs}},
-            default_flow_style=True,
-            width=1000,
-        ).strip(),
-    )
-    graph = Graph.from_yaml(source)
-    assert graph.flows[2].inputs == inputs
-
-
-@pytest.mark.parametrize(
-    "configuration",
-    [
-        {"type": "object"},
-        {"type": "boolean", "default": "false"},
-        {"type": "number", "default": True},
-        {"type": "string", "default": 3},
-        {"type": "choice", "options": []},
-        {"type": "choice", "options": ["a", "a"]},
-        {"type": "choice", "options": ["a"], "default": "b"},
-        {"type": "string", "options": ["a"]},
-    ],
-)
-def test_release_inputs_reject_invalid_types_and_defaults(
-    configuration: dict[str, JsonValue],
-) -> None:
-    source = SOURCE.replace(
-        "trigger: workflow-dispatch",
-        "trigger: "
-        + yaml.safe_dump(
-            {"workflow-dispatch": {"inputs": {"version": configuration}}},
-            default_flow_style=True,
-            width=1000,
-        ).strip(),
-    )
-    with pytest.raises(ValueError, match="input"):
-        Graph.from_yaml(source)
+        compile_graph(Graph.from_yaml(yaml.safe_dump(declaration)))
 
 
 def test_programmatic_flows_validate_membership_and_unique_identities() -> None:
@@ -313,3 +244,12 @@ def test_aliased_operation_titles_fit_the_result_protocol() -> None:
     assert len(maximum.for_flow("review").nodes[0].title) == 255
     with pytest.raises(ValueError, match="title exceeds"):
         replace(maximum, operations=(replace(operation, title="a" * 248),))
+
+
+def test_primary_step_cannot_disagree_with_the_sequence() -> None:
+    graph = Graph.from_yaml(SOURCE.replace("run: make lint", "steps: [{run: make lint}]"))
+    with pytest.raises(ValueError, match="primary step"):
+        replace(
+            graph,
+            operations=(replace(graph.operations[0], step=Step(run="true")), graph.operations[1]),
+        )
