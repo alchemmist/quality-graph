@@ -9,7 +9,7 @@ qg:review:check:
   tags: &id001
   - qg-execution
   before_script:
-  - python -m pip install --disable-pip-version-check quality-graph-gitlab==0.2.16
+  - python -m pip install --disable-pip-version-check quality-graph-gitlab==0.2.17
   rules:
   - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME
       == "main"
@@ -30,7 +30,7 @@ qg:review:coverage:
   image: python:3.12-slim
   tags: *id001
   before_script:
-  - python -m pip install --disable-pip-version-check quality-graph-gitlab==0.2.16
+  - python -m pip install --disable-pip-version-check quality-graph-gitlab==0.2.17
   rules:
   - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME
       == "main"
@@ -55,7 +55,7 @@ qg:review:e2e:
   image: registry.example.com/ci/python-docker:1.0
   tags: *id001
   before_script:
-  - python -m pip install --disable-pip-version-check quality-graph-gitlab==0.2.16
+  - python -m pip install --disable-pip-version-check quality-graph-gitlab==0.2.17
   rules:
   - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME
       == "main"
@@ -90,7 +90,7 @@ qg:main:check:
   image: python:3.12-slim
   tags: *id001
   before_script:
-  - python -m pip install --disable-pip-version-check quality-graph-gitlab==0.2.16
+  - python -m pip install --disable-pip-version-check quality-graph-gitlab==0.2.17
   rules:
   - if: ($CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH) && ($CI_COMMIT_BRANCH
       == "main")
@@ -111,7 +111,7 @@ qg:main:coverage:
   image: python:3.12-slim
   tags: *id001
   before_script:
-  - python -m pip install --disable-pip-version-check quality-graph-gitlab==0.2.16
+  - python -m pip install --disable-pip-version-check quality-graph-gitlab==0.2.17
   rules:
   - if: ($CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH) && ($CI_COMMIT_BRANCH
       == "main")
@@ -134,7 +134,7 @@ qg:main:e2e:
   image: registry.example.com/ci/python-docker:1.0
   tags: *id001
   before_script:
-  - python -m pip install --disable-pip-version-check quality-graph-gitlab==0.2.16
+  - python -m pip install --disable-pip-version-check quality-graph-gitlab==0.2.17
   rules:
   - if: ($CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH) && ($CI_COMMIT_BRANCH
       == "main")
