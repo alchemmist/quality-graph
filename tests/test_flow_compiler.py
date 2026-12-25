@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 from dataclasses import replace
 
@@ -296,3 +297,29 @@ def test_titled_shard_steps() -> None:
         assert op.steps[0].environment == {"MODE": "strict"}
     with pytest.raises(ValueError, match="steps cannot override QG_ITEM"):
         Graph.from_yaml(source.replace("MODE: strict", "QG_ITEM: api"))
+
+
+@pytest.mark.parametrize("file", ["", "report.lua"])
+def test_lua_adapter_is_bound_to_both_quality_workflows(file: str) -> None:
+    code = "return {reportVersion=0,status=json.decode(input).status}"
+    source = f"file: {file}" if file else f"code: '{code}'"
+    declaration = SOURCE.replace(
+        "run: make lint", f"run: make lint, results: {{lua: {{input: out, {source}}}}}"
+    )
+    graph = Graph.from_yaml(declaration, {file: code}.__getitem__)
+    files = {str(item.path): item.content for item in compile_graph(graph).files}
+    manifest = json.loads(files[".quality-graph/manifest.json"])
+    result = manifest["operations"]["lint"]["result"]
+    assert result == {
+        "adapter": "lua",
+        "path": "out",
+        "code": code,
+        **({"file": file} if file else {}),
+    }
+    for suffix in ("", "-push"):
+        workflow = yaml.safe_load(files[f".github/workflows/quality-graph{suffix}.yml"])
+        steps = workflow["jobs"]["lint"]["steps"]
+        inputs = next(step["with"] for step in steps if step.get("id") == "quality-result")
+        assert inputs["lua-file"] == file
+        assert base64.b64decode(inputs["lua-source"], validate=True).decode() == code
+        assert inputs["report-path"] == "out"
