@@ -107,3 +107,11 @@ rather than publishing success. Synchronize the PR and trigger
 **a new run**, not another attempt of the old run. If the branch was reused for
 multiple PRs or the PR was retargeted, use a fresh branch and PR. Missing or
 inconclusive GitHub metadata does not grant permission to publish.
+
+## Dashboard says Waiting for GitHub Actions
+
+If the PR head changes before a replacement run appears, the active watcher stops publishing
+old results, cancels its pending aggregate and marks its own dashboard as waiting. This is not a
+passing check. Compare the displayed SHA with the PR head and check for merge conflicts or
+queued workflows. A new run for the current head replaces the waiting message. Rerunning the
+previous commit does not validate the current head.
