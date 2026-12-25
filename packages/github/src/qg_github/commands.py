@@ -288,7 +288,10 @@ def _status_body(port: GitHubPort, number: int, admitted_pull: dict[str, JsonVal
     total = len(execution.graph.nodes)
     admitted = total - len(execution.missing)
     admission = "complete" if admitted == total else "incomplete"
-    return summary + f"Result admission {admission} ({admitted}/{total} nodes)." + link
+    summary += f"Result admission {admission} ({admitted}/{total} nodes)."
+    if blocked := execution.routing.blocked:
+        summary += f" Blocked by upstream failure: {', '.join(sorted(blocked))}."
+    return summary + link
 
 
 # pragma: no mutate start
