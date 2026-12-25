@@ -198,7 +198,7 @@ def watch_workflow_run(
     projected = pr_presentation_graph(graph)
     if projected is None:
         return PublicationOutcome(published=False)
-    nodes = tuple(DashboardNode(node.id, node.title) for node in projected.nodes)
+    nodes = tuple(DashboardNode.from_node(node) for node in projected.nodes)
     run = DashboardRun(event.id, event.attempt, pull.head_sha, event.url)
     if not _publish_check(port, pending_dashboard(projected, run)):
         return PublicationOutcome(published=False)
@@ -366,7 +366,7 @@ def _completed_dashboard(
     try:
         execution = read_pr_results(port, graph, expectation)
     except ArtifactError as error:
-        nodes = tuple(DashboardNode(node.id, node.title) for node in graph.nodes)
+        nodes = tuple(DashboardNode.from_node(node) for node in graph.nodes)
         selected = _workflow_node_jobs(nodes, _optional_workflow_jobs(port, run.id), run)
         statuses = {node_id: _fallback_status(job) for node_id, job in selected.items()}
         fallback = live_dashboard(nodes, statuses, run, job_urls=_workflow_job_urls(selected, run))
@@ -383,7 +383,7 @@ def _completed_dashboard(
         )
     graph, results = execution.graph, execution.results
     approvals = approval_ledger(port, pull.number)
-    nodes = tuple(DashboardNode(node.id, node.title) for node in graph.nodes)
+    nodes = tuple(DashboardNode.from_node(node) for node in graph.nodes)
     selected = execution.routing_jobs or _workflow_node_jobs(
         nodes,
         _optional_workflow_jobs(port, run.id),
@@ -600,7 +600,7 @@ def reconcile_publication(
         digest = compile_graph(graph).graph_digest
         model, results = _completed_dashboard(port, projected, digest, pull, run)
     else:
-        nodes = tuple(DashboardNode(node.id, node.title) for node in projected.nodes)
+        nodes = tuple(DashboardNode.from_node(node) for node in projected.nodes)
         selected = _workflow_node_jobs(nodes, _workflow_jobs(port, run.id), run)
         statuses = {node_id: _workflow_job_status(job) for node_id, job in selected.items()}
         model = live_dashboard(nodes, statuses, run, job_urls=_workflow_job_urls(selected, run))

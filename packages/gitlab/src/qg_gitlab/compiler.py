@@ -185,6 +185,11 @@ def graph_digest(graph: Graph) -> str:
         for field in ("after_script", "artifact_paths"):
             if not node[field]:
                 del node[field]
+    placements = [node for flow in payload["flows"] for node in flow["nodes"]]
+    for node in (*payload["nodes"], *placements):
+        for field in ("condition", "ports", "join_active"):
+            if not node[field]:
+                del node[field]
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode()).hexdigest()
 
