@@ -459,11 +459,12 @@ def _parse_graph(data: dict[str, JsonValue]) -> Graph:
             "administration",
             "operations",
             "flows",
+            "dags",
         },
         "graph",
     )
     profiles = _mapping(data.get("profiles"), "profiles")
-    explicit = "operations" in data or "flows" in data
+    explicit = "dags" in data or "operations" in data or "flows" in data
     if explicit and ("nodes" in data or "execution" in data):
         message = "operations/flows cannot be combined with legacy nodes/execution"
         raise ValueError(message)
@@ -471,12 +472,24 @@ def _parse_graph(data: dict[str, JsonValue]) -> Graph:
         message = "explicit declarations require nonempty operations and flows"
         raise ValueError(message)
     nodes = _mapping(data.get("nodes", {}) if explicit else data.get("nodes"), "nodes")
+    profiles_parsed = tuple(
+        _parse_profile(name, JSON.object(value, f"profile {name}"))
+        for name, value in profiles.items()
+    )
+    operations = tuple(
+        operation
+        for name, value in _mapping(data.get("operations", {}), "operations").items()
+        for operation in _expand_operation(name, JSON.object(value, f"operation {name}"))
+    )
+    contracts = {operation.id: operation for operation in operations}
+    dags = {}
+    for name, value in _mapping(data.get("dags", {}), "dags").items():
+        placements = _placements(JSON.object(value, f"dag {name}"), ())
+        _validate_flow(Flow(name, "pull-request", placements), contracts, profiles_parsed)
+        dags[name] = placements
     return Graph(
         _parse_provider(data.get("provider", "github"), data.get("runtime")),
-        tuple(
-            _parse_profile(name, JSON.object(value, f"profile {name}"))
-            for name, value in profiles.items()
-        ),
+        profiles_parsed,
         tuple(
             _parse_node(name, JSON.object(value, f"node {name}")) for name, value in nodes.items()
         ),
@@ -484,13 +497,9 @@ def _parse_graph(data: dict[str, JsonValue]) -> Graph:
         _parse_administration(JSON.object(data.get("administration", {}), "administration")),
         JSON.integer(data.get("version"), "graph version"),
         _parse_execution(_mapping(data.get("execution", {}), "execution")),
+        operations,
         tuple(
-            operation
-            for name, value in _mapping(data.get("operations", {}), "operations").items()
-            for operation in _expand_operation(name, JSON.object(value, f"operation {name}"))
-        ),
-        tuple(
-            _parse_flow(name, JSON.object(value, f"flow {name}"))
+            _parse_flow(name, JSON.object(value, f"flow {name}"), dags, contracts)
             for name, value in _mapping(data.get("flows", {}), "flows").items()
         ),
     )
@@ -573,27 +582,69 @@ def _parse_operation(name: str, data: dict[str, JsonValue]) -> Operation:
     )
 
 
-def _parse_flow(name: str, data: dict[str, JsonValue]) -> Flow:
-    _reject_unknown(
-        data,
-        {"trigger", "nodes", "dependencies", "presentation", "concurrency"},
-        f"flow {name}",
-    )
-    trigger, branches = _parse_trigger(data.get("trigger"))
+def _placements(data: dict[str, JsonValue], required: tuple[str, ...]) -> tuple[FlowNode, ...]:
     nodes: list[FlowNode] = []
-    for node_id, value in _mapping(data.get("nodes"), f"flow {name} nodes").items():
-        placement = JSON.object(value, f"flow {name} node {node_id}")
-        _reject_unknown(placement, {"operation", "needs"}, "flow node")
+    for node_id, value in data.items():
+        placement = JSON.object(value, f"node {node_id}")
+        _reject_unknown(placement, {"operation", "needs", "after-required"}, "flow node")
+        needs = tuple(
+            JSON.string(item, "dependency")
+            for item in JSON.array(placement.get("needs", []), "needs")
+        )
+        if JSON.boolean(placement.get("after-required", False), "after-required"):
+            if not required:
+                message = "after-required needs a DAG with blocking checks"
+                raise ValueError(message)
+            needs += tuple(item for item in required if item not in needs)
         nodes.append(
             FlowNode(
                 node_id,
                 JSON.string(placement.get("operation", node_id), "operation reference"),
-                tuple(
-                    JSON.string(item, "dependency")
-                    for item in JSON.array(placement.get("needs", []), "needs")
-                ),
+                needs,
             )
         )
+    return tuple(nodes)
+
+
+def _shared_nodes(
+    data: dict[str, JsonValue], dags: Mapping[str, tuple[FlowNode, ...]]
+) -> tuple[FlowNode, ...]:
+    if "dag" not in data and "overrides" not in data:
+        return ()
+    name = JSON.string(data.get("dag"), "dag reference")
+    if name not in dags:
+        message = f"unknown DAG: {name}"
+        raise ValueError(message)
+    if data.get("dependencies", "graph") != "graph":
+        message = "shared DAG requires graph dependencies"
+        raise ValueError(message)
+    overrides = _string_mapping(data.get("overrides", {}), "overrides")
+    nodes = dags[name]
+    if set(overrides) - {node.id for node in nodes}:
+        message = f"unknown override target in DAG {name}"
+        raise ValueError(message)
+    return tuple(replace(node, operation=overrides.get(node.id, node.operation)) for node in nodes)
+
+
+def _parse_flow(
+    name: str,
+    data: dict[str, JsonValue],
+    dags: Mapping[str, tuple[FlowNode, ...]],
+    contracts: Mapping[str, Operation],
+) -> Flow:
+    _reject_unknown(
+        data,
+        {"trigger", "nodes", "dependencies", "presentation", "concurrency", "dag", "overrides"},
+        f"flow {name}",
+    )
+    trigger, branches = _parse_trigger(data.get("trigger"))
+    shared = _shared_nodes(data, dags)
+    required = tuple(
+        node.id
+        for node in shared
+        if node.operation in contracts and contracts[node.operation].policy.blocking
+    )
+    nodes = shared + _placements(_mapping(data.get("nodes", {}), f"flow {name} nodes"), required)
     return Flow(
         name,
         trigger,
@@ -602,7 +653,7 @@ def _parse_flow(name: str, data: dict[str, JsonValue]) -> Flow:
             JSON.string(
                 data.get(
                     "dependencies",
-                    "none" if trigger == "push" else "graph",
+                    "none" if trigger == "push" and not shared else "graph",
                 ),
                 "dependencies",
             )

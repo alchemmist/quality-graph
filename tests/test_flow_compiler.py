@@ -323,3 +323,65 @@ def test_lua_adapter_is_bound_to_both_quality_workflows(file: str) -> None:
         assert inputs["lua-file"] == file
         assert base64.b64decode(inputs["lua-source"], validate=True).decode() == code
         assert inputs["report-path"] == "out"
+
+
+SHARED = (
+    SOURCE.split("operations:", 1)[0] + "operations:\n"
+    "  lint: {run: make lint}\n"
+    "  diff: {run: make diff, diff-only: true, "
+    "env: {BASE: '${{ github.event.pull_request.base.sha }}'}}\n"
+    "  full: {run: make full, env: {BASE: '${{ github.event.before }}'}}\n"
+    "  audit: {run: make audit, policy: {blocking: false}}\n"
+    "  accept: {run: make accept}\n"
+    "  build: {run: make build}\n"
+    "dags:\n"
+    "  checks:\n"
+    "    lint: {}\n"
+    "    coverage: {operation: diff, needs: [lint]}\n"
+    "    audit: {}\n"
+    "flows:\n"
+    "  review: {trigger: pull-request, presentation: github-pr, dag: checks}\n"
+    "  main:\n"
+    "    trigger: {push: {branches: [main]}}\n"
+    "    dag: checks\n"
+    "    overrides: {coverage: full}\n"
+    "    nodes:\n"
+    "      accept: {after-required: true}\n"
+    "      build: {needs: [accept]}\n"
+)
+
+
+@pytest.mark.parametrize("blocking", [True, False])
+def test_shared_checks_gate_push_on_every_blocking_job(*, blocking: bool) -> None:
+    source = SHARED.replace("blocking: false", f"blocking: {str(blocking).lower()}")
+    files = {item.path.name: item.content for item in compile_graph(Graph.from_yaml(source)).files}
+    review = yaml.safe_load(files["quality-graph.yml"])["jobs"]
+    main = yaml.safe_load(files["quality-graph-push.yml"])["jobs"]
+    assert review["coverage"]["needs"] == main["coverage"]["needs"] == ["lint"]
+    assert review["coverage"]["env"]["BASE"] == "${{ github.event.pull_request.base.sha }}"
+    assert main["coverage"]["env"]["BASE"] == "${{ github.event.before }}"
+    assert "accept" not in review
+    assert set(main) == {"lint", "coverage", "audit", "accept", "build"}
+    assert main["accept"]["needs"] == ["lint", "coverage"] + (["audit"] if blocking else [])
+    assert "if" not in main["accept"]
+    assert main["build"]["needs"] == ["accept"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "error"),
+    [
+        ("dag: checks", "dag: missing", "unknown DAG"),
+        ("coverage: full", "missing: full", "unknown override"),
+        ("coverage: full", "coverage: missing", "unknown operation"),
+        ("coverage: full", "coverage: diff", "diff-only"),
+        ("build: {needs: [accept]}", "lint: {}", "identifiers must be unique"),
+        ("after-required: true", "after-required: true, needs: [build]", "cycle"),
+        ("dag: checks\n", "dag: checks\n    dependencies: none\n", "requires graph"),
+        ("    dag: checks\n    overrides: {coverage: full}\n", "", "after-required"),
+        ("needs: [lint]", "needs: [missing]", "unknown dependencies"),
+        ("after-required: true", "after-required: true, needs: [missing]", "unknown dependencies"),
+    ],
+)
+def test_invalid_shared_graph_is_rejected(old: str, new: str, error: str) -> None:
+    with pytest.raises(ValueError, match=error):
+        Graph.from_yaml(SHARED.replace(old, new))
