@@ -126,6 +126,10 @@ Mixing explicit `operations`/`flows` with legacy `nodes`/`execution` is rejected
 catalogues or flow maps are rejected. Explicit declarations use manifest version 1 with separate
 `operations` and `flows`, and a new digest. Legacy declarations retain manifest version 0.
 
+For compatibility with pinned publishers, the GitHub version 1 manifest keeps empty `inputs`
+and per-node `checkpoint` objects, and records `execution: github-actions`. These are output
+fields, not declaration options. The manifest is not a replacement for `qg.yaml`.
+
 PR/main workflow paths remain `quality-graph.yml` and `quality-graph-push.yml`. When a flow or PR
 presentation is removed, generation removes its retired compiler-marked workflow; validation
 reports a retired file until generation runs. Unmanaged retired files are preserved and cause an
