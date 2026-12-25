@@ -47,30 +47,16 @@ flows:
     nodes:
       lint: {}
       test: {}
-  release:
-    trigger: workflow-dispatch
-    concurrency: production
-    presentation: release
-    nodes:
-      verify:
-        operation: lint
-      test:
-        needs: [verify]
-        checkpoint:
-          environment: prestable
-          approval: true
-          observation-seconds: 3600
 ```
 
-Use the matching [released toolchain](installation.md) with the runtime pinned above. Explicit flow inputs are unavailable in older pinned Actions. This sample describes a
-release contract; it does not deploy anything. See [Release flow contracts](release-flows.md).
+Use the matching [released toolchain](installation.md) with the runtime pinned above.
 
 ## Validation and scheduling
 
 Identifiers use lowercase letters, digits and hyphens, start with a letter, and have at most 63
 characters. Operations and flows have independent namespaces. Each placement has a flow-local
 node ID and references an operation through `operation`, defaulting to its node ID. A placement
-accepts only `operation`, `needs` and an optional release `checkpoint`. It cannot override a
+accepts only `operation` and `needs`. It cannot override a
 command or execution profile. Aliases use the operation title followed by their local ID in
 parentheses so repeated operations remain distinguishable in the PR dashboard.
 
@@ -80,40 +66,33 @@ dependencies, duplicate IDs and cycles are errors. Dependencies cannot refer to 
 Operations cannot declare `needs` or `events`. A `diff-only: true` operation may only appear in a
 pull-request flow; membership never silently filters out a misplaced check.
 
-`dependencies` defaults to `graph` for PR and release flows and `none` for push flows. The main
+`dependencies` defaults to `graph` for PR flows and `none` for push flows. The main
 flow runs exactly its explicitly selected checks, concurrently by default. Authors should include
 every applicable post-merge check and leave diff-only checks in the PR flow. `dependencies: graph`
 can opt a push flow into a DAG. Parallel execution still respects the provider's capacity limits.
 
 The GitHub compiler currently supports at most one PR flow and one push flow, with arbitrary
-flow IDs, one executable release flow, and any number of release plans. PR and main flows can be omitted. Push branches
+flow IDs. PR and main flows can be omitted. Push branches
 are explicit literal branch names, not wildcard patterns. The PR trigger targets the configured
 default branch. Explicit PR workflows do not include the legacy manual-dispatch trigger.
 
-Release flows can use `trigger: {push: {tags: ["v*"]}}` and opt into execution with
-`execution: github-actions`. A push trigger selects either branches or tags, never both.
-Tag-triggered flows default to graph dependencies and require a concurrency lane. See
-[Executable release flows](release-flows.md) for permissions, protected environments and retries.
-
 An operation may define `steps` instead of a single `run` or `uses`; mixing the forms is rejected.
 Every step has the same command/action fields as a profile setup step. An operation's optional
-`permissions` replace its profile permissions. Its optional `environment` accepts a literal
-environment name or `{name: ..., url: ...}`. Write permissions and environments are release-only.
+`permissions` replace its profile permissions. GitHub only allows `read` and `none`.
 
 An optional literal `concurrency` lane serializes executions without cancelling an in-progress
 run. Without it, PR/main retain the per-workflow/per-ref cancellation policy. Provider concurrency
-does not promise FIFO delivery or retain every queued execution. Release execution needs the
-stronger durable lane contract described separately.
+does not promise FIFO delivery or retain every queued execution.
 
 ## Presentation and result identity
 
-`presentation` is an adapter selector: `none` (default), `github-pr` or `release`. These are scalar
+`presentation` is an adapter selector: `none` (default), or `github-pr`. These are scalar
 selectors in this first interface, not independently configurable feature flags. `github-pr` is
 valid only for a PR trigger and enables the existing dashboard, check summary, annotations,
-labels and reversible approval controls. `release` is valid only for a release trigger.
+labels and reversible approval controls.
 
 PR publication is gated both when generating workflows and when the runtime reads the trusted
-base-branch declaration. Main and release have no PR publisher invocation or approval controls.
+base-branch declaration. Main jobs have no PR publisher invocation or approval controls.
 Main jobs retain raw result artifacts, job summaries, command output and GitHub job conclusions.
 They do not emit the PR adapter's annotations. `merge.required: true` requires PR presentation.
 
@@ -147,6 +126,10 @@ Mixing explicit `operations`/`flows` with legacy `nodes`/`execution` is rejected
 catalogues or flow maps are rejected. Explicit declarations use manifest version 1 with separate
 `operations` and `flows`, and a new digest. Legacy declarations retain manifest version 0.
 
+For compatibility with pinned publishers, the GitHub version 1 manifest keeps empty `inputs`
+and per-node `checkpoint` objects, and records `execution: github-actions`. These are output
+fields, not declaration options. The manifest is not a replacement for `qg.yaml`.
+
 PR/main workflow paths remain `quality-graph.yml` and `quality-graph-push.yml`. When a flow or PR
 presentation is removed, generation removes its retired compiler-marked workflow; validation
 reports a retired file until generation runs. Unmanaged retired files are preserved and cause an
@@ -155,8 +138,7 @@ migration so removed workflows remain recoverable from version control.
 
 At the Python interface, `Graph.operations` and `Graph.flows` retain the declaration, while
 `Graph.for_flow(id)` resolves operation references to nodes for policy evaluation. Compile the
-original declaration; compiling a resolved flow is rejected so release projections cannot
-accidentally become PR workflows.
+original declaration; compiling a resolved flow is rejected to preserve trigger identity.
 
 ## Updating a repository's own declaration
 

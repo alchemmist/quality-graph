@@ -136,3 +136,15 @@ A repository with a mature internal graph should migrate node-by-node rather tha
 orchestrator implementation. Reuse proven Make targets, report producers, quality policies, and
 Python gates. Replace internal dashboard, artifact, authorization, and workflow mechanics with the
 public provider instead of running two lifecycle implementations permanently.
+
+## Moving releases out of Quality Graph in 0.2.18
+
+This update is incompatible with release declarations. Before upgrading, convert any generated
+`.github/workflows/release.yml` into a native workflow. Keep its publishing jobs, dependencies,
+permissions, environments and trigger. Remove the generated header, QG collection, result upload
+and enforcement steps, and QG metadata. Ensure failed build commands still fail their jobs.
+If you no longer publish, delete the workflow yourself: QG no longer manages or retires it.
+
+Remove tag, manual and branch release flows, publishing operations and privileged profiles from
+`qg.yaml`. Keep PR and branch checks. Upgrade the packages and runtime together, then run
+`qg generate` and `qg validate`. Review the workflow diff before pushing any tags.

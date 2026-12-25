@@ -1,7 +1,8 @@
 # Quality Graph
 
 Quality Graph describes portable quality checks and their execution relationships independently
-of a specific CI provider.
+of a specific CI provider. Built-in providers run checks on pull requests and branch pushes.
+Release orchestration, deployment and publishing credentials belong in native CI workflows.
 
 ## Language
 

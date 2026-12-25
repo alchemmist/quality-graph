@@ -19,10 +19,17 @@ its wheel independently, verify discovery from package metadata, and reject conf
 different provider name. Provider releases must declare a compatible core version and document any
 generated-output migration.
 
-Providers can declare `ProviderCapabilities` (supported events, presentations and execution modes)
+Providers can declare `ProviderCapabilities` (events, presentations and profile defaults)
 and call its `validate(graph)` before generation. Core checks portable structure and identifiers;
 capability support belongs to the provider. Custom string event and presentation identifiers do
-not require editing core. Existing structured push and dispatch declarations remain supported.
+not require editing core. The only structured trigger is `push` with `branches`.
+
+When upgrading an independent provider to core 0.2.18, drop `execution_modes` from the
+`ProviderCapabilities` constructor. Use keyword arguments to avoid shifting positional values.
+Remove `retired_if_generated` from `GeneratedProject`; only declare owned files in `retired_files`.
+Move structured dispatch inputs, tag routing, deployment environments and approval checkpoints
+into native CI before upgrading. A custom string event cannot carry structured inputs. See the
+[configuration migration guide](migration.md).
 
 Profiles leave omitted runners and permissions unspecified. A provider supplies `ProfileDefaults`
 to `graph.expanded_profiles(defaults)`. GitHub retains `ubuntu-latest` and read-only contents;

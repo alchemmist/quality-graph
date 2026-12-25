@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "quality-graph-core"
-version = "0.2.17"
+version = "0.2.18"
 description = "Platform-independent Quality Graph contracts and decision logic"
 readme = "README.md"
 requires-python = ">=3.12"

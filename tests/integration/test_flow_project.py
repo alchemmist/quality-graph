@@ -87,3 +87,28 @@ def test_dangling_retired_symlink_is_reported_and_preserved(tmp_path: Path) -> N
 
     assert publisher.is_symlink()
     assert not (tmp_path / "missing.yml").exists()
+
+
+@pytest.mark.parametrize("header", ["", GENERATED_HEADER])
+def test_release_workflow_is_never_managed(tmp_path: Path, header: str) -> None:
+    (tmp_path / "qg.yaml").write_text(SOURCE)
+    release = tmp_path / ".github/workflows/release.yml"
+    release.parent.mkdir(parents=True)
+    content = header + "name: Release\n"
+    release.write_text(content)
+    project = Project.open(tmp_path)
+    project.generate()
+    assert project.validate().current
+    assert release.read_text() == content
+    assert "release.yml" not in (tmp_path / ".prettierignore").read_text()
+
+
+def test_generated_workflow_refuses_a_final_component_symlink(tmp_path: Path) -> None:
+    (tmp_path / "qg.yaml").write_text(SOURCE)
+    (tmp_path / ".github/workflows").mkdir(parents=True)
+    target = tmp_path / "user-file.yml"
+    target.write_text("preserve user data\n")
+    (tmp_path / ".github/workflows/quality-graph.yml").symlink_to(target)
+    with pytest.raises(ValueError, match="symbolic link"):
+        Project.open(tmp_path).generate()
+    assert target.read_text() == "preserve user data\n"
