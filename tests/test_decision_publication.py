@@ -96,7 +96,7 @@ def _file(source: str) -> dict[str, JsonValue]:
     return {"content": base64.b64encode(source.encode()).decode()}
 
 
-def _set_head(port: MemoryGitHubPort, source: str) -> str:
+def set_head(port: MemoryGitHubPort, source: str) -> str:
     compiled = compile_graph(Graph.from_yaml(source))
     workflow = next(item.content for item in compiled.files if item.path == EXECUTION_WORKFLOW)
     set_response(port, HEAD_DECLARATION, _file(source))
@@ -106,7 +106,7 @@ def _set_head(port: MemoryGitHubPort, source: str) -> str:
 
 def _inactive_port(source: str = ONE_SIDED) -> MemoryGitHubPort:
     port = setup(source=ONE_SIDED)
-    _set_head(port, source)
+    set_head(port, source)
     jobs = _jobs()
     jobs["quick"]["conclusion"] = "skipped"
     set_response(port, JOBS_PATH, {"jobs": [jobs["route"], jobs["quick"]]})
@@ -124,7 +124,7 @@ def _port(
 ) -> MemoryGitHubPort:
     port = setup(source=SOURCE)
     set_response(port, JOBS_PATH, {"jobs": list(jobs.values())})
-    digest = _set_head(port, source)
+    digest = set_head(port, source)
     descriptors: list[JsonValue] = []
     for index, key in enumerate(artifacts, 1):
         status = quick_status if key == "quick" else ResultStatus.PASSED
@@ -203,7 +203,7 @@ def test_regenerated_changed_condition_cannot_skip_every_check() -> None:
 
 def test_matching_base_artifacts_cannot_hide_a_changed_condition() -> None:
     port = _port(_jobs())
-    _set_head(port, SOURCE.replace("src/**", "docs/**"))
+    set_head(port, SOURCE.replace("src/**", "docs/**"))
     assert publish_workflow_run(port, event("completed")).status == ResultStatus.FAILED
     assert "changes existing required checks" in _body(port)
 

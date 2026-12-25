@@ -24,6 +24,7 @@ from quality_graph_core.result import (
 )
 from tests.integration.test_artifacts_http import archive, metadata
 from tests.test_commands import direct_event
+from tests.test_decision_publication import set_head
 from tests.test_publication import JOBS_PATH, RUNS_PATH, event
 from tests.test_reconciliation import HEAD, RUN, set_response, setup
 
@@ -83,6 +84,7 @@ def _failure(key: str = "lint") -> Result:
 
 def _port() -> MemoryGitHubPort:
     port = setup(source=SOURCE)
+    set_head(port, SOURCE)
     jobs = _jobs(Graph.from_yaml(SOURCE).for_flow("review"))
     set_response(port, JOBS_PATH, {"jobs": list(jobs.values())})
     set_response(port, RUNS_PATH, {"workflow_runs": [RUN]})
