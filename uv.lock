@@ -2293,10 +2293,14 @@ version = "0.2.16"
 source = { editable = "packages/python" }
 dependencies = [
     { name = "anyio" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "anyio", specifier = ">=4.11.0" }]
+requires-dist = [
+    { name = "anyio", specifier = ">=4.11.0" },
+    { name = "pyyaml", specifier = ">=6.0.2" },
+]
 
 [[package]]
 name = "readme-renderer"

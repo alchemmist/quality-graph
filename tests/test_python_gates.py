@@ -108,6 +108,9 @@ def test_patch_runner_uses_validated_argv_and_requires_git(
     monkeypatch.setattr("qg_python.diff.anyio.run", run)
     assert diff.patch_for_base("origin/main") == "patch"
     assert observed[0][-2] == "origin/main...HEAD"
+    assert diff.base_source("origin/main", "config.yml") == "patch"
+    assert observed[1][1:] == ["merge-base", "origin/main", "HEAD"]
+    assert observed[2][1:] == ["cat-file", "blob", "patch:config.yml"]
 
     monkeypatch.setattr("qg_python.diff.GIT", None)
     with pytest.raises(RuntimeError, match="git executable"):
@@ -498,3 +501,23 @@ def test_token_error_without_location(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setattr(no_comments.tokenize, "generate_tokens", lambda _: broken())
     (finding,) = no_comments.scan_file(source)
     assert (finding.line, finding.column) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    ("previous", "expected"),
+    [
+        ("paths:\n  workflow:\n    ignore:\n      - old\n", 0),
+        ("paths:\n  workflow:\n  ignore:\n    - old\n", 1),
+        ("paths:\n  workflow:\n    ignore:\n      - other\n", 1),
+        ("paths:\n  workflow:\n ignore:\n      - old\n", 1),
+        (None, 1),
+    ],
+)
+def test_yaml_suppression_indentation(
+    monkeypatch: pytest.MonkeyPatch, previous: str | None, expected: int
+) -> None:
+    source = "paths:\n    workflow:\n        ignore:\n            - old\n"
+    change = diff.ChangedFile("actionlint.yaml", source, frozenset({2, 3, 4}))
+    monkeypatch.setattr(suppressions, "changed_files", lambda *_: (change,))
+    monkeypatch.setattr(suppressions, "base_source", lambda *_: previous)
+    assert suppressions.main([]) == expected
