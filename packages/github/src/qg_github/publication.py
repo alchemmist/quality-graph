@@ -441,15 +441,19 @@ def _summarize_execution(
     if routing.decisions:
         choices = [f"{key}={str(value).lower()}" for key, value in routing.decisions.items()]
         messages.append("Decisions: " + ", ".join(choices) + ".")
-        model = replace(model, rows=tuple(_routed_row(row, routing) for row in model.rows))
     if routing.inactive:
         messages.append("Inactive nodes: " + ", ".join(sorted(routing.inactive)) + ".")
+    if routing.blocked:
+        messages.append("Blocked by upstream failure: " + ", ".join(sorted(routing.blocked)) + ".")
+    if execution.routing_jobs:
+        model = replace(model, rows=tuple(_routed_row(row, routing) for row in model.rows))
     if avoided:
         messages.append("Authorized execution skip: " + ", ".join(avoided) + ".")
     if ran:
         messages.append("Result ignored; execution was not avoided: " + ", ".join(ran) + ".")
-    if missing := execution.missing:
+    if missing := execution.missing - routing.blocked:
         messages.append(f"Missing result artifacts for nodes: {', '.join(sorted(missing))}.")
+    if missing or routing.blocked:
         return replace(model, status=ResultStatus.FAILED, message=" ".join(messages)), None
     if messages:
         model = replace(model, message=" ".join(messages))
@@ -459,6 +463,8 @@ def _summarize_execution(
 def _routed_row(row: DashboardRow, routing: Routing) -> DashboardRow:
     if row.node_id in routing.inactive:
         return replace(row, metric="Inactive branch")
+    if row.node_id in routing.blocked:
+        return replace(row, metric="Blocked by upstream failure")
     if row.node_id in routing.decisions:
         outcome = str(routing.decisions[row.node_id]).lower()
         return replace(row, status=ResultStatus.PASSED, metric=f"Decision: {outcome}")

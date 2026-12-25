@@ -21,6 +21,7 @@ class Routing:
 
     decisions: Mapping[str, bool] = field(default_factory=dict)
     inactive: frozenset[str] = frozenset()
+    blocked: frozenset[str] = frozenset()
 
 
 def verify_routing(
@@ -28,24 +29,38 @@ def verify_routing(
     jobs: Mapping[str, Mapping[str, JsonValue]],
     results: Mapping[str, Result],
 ) -> Routing:
-    """Propagate selected edges separately from job success and approval state."""
+    """
+    Track possible routes separately from GitHub's transitive failure() guard.
+
+    A blocked decision rules out neither port. Conversely, an inactive path can
+    still carry a failed ancestor into a join selected by a different path.
+    """
     nodes = {node.id: node for node in graph.nodes}
     decisions: dict[str, bool] = {}
     inactive: set[str] = set()
+    blocked: set[str] = set()
+    failed_ancestry: set[str] = set()
     for key in graph.node_order():
         node = nodes[key]
         job = jobs[key]
+        if not failed_ancestry.isdisjoint(node.needs):
+            failed_ancestry.add(key)
         incoming = (
             parent not in inactive
-            and (parent not in node.ports or decisions[parent] == node.ports[parent])
+            and (
+                parent in blocked
+                or parent not in node.ports
+                or decisions[parent] == node.ports[parent]
+            )
             for parent in node.needs
         )
         active = any(incoming) if node.join_active else all(incoming)
-        if not active:
+        if not active or key in failed_ancestry:
             if job.get("conclusion") != "skipped" or key in results:
-                message = f"execution contradicts inactive branch for node {key}"
+                reason = "upstream failure" if active else "inactive branch"
+                message = f"execution contradicts {reason} for node {key}"
                 raise ArtifactError(message)
-            inactive.add(key)
+            (blocked if active else inactive).add(key)
         elif node.condition is not None:
             if key in results:
                 message = f"unexpected result artifact for decision {key}"
@@ -53,7 +68,9 @@ def verify_routing(
             decisions[key] = _decision(key, job)
         else:
             _verify_active_job(key, job, results.get(key))
-    return Routing(decisions, frozenset(inactive))
+            if job.get("conclusion") in ("failure", "cancelled", "timed_out"):
+                failed_ancestry.add(key)
+    return Routing(decisions, frozenset(inactive), frozenset(blocked))
 
 
 def _decision(key: str, job: Mapping[str, JsonValue]) -> bool:
