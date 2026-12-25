@@ -6,7 +6,9 @@ import argparse
 import re
 from pathlib import Path
 
-from qg_python.diff import changed_files
+import yaml
+
+from qg_python.diff import ChangedFile, base_source, changed_files
 from qg_python.report import Finding, run_gate
 
 SOURCE_RE = re.compile(
@@ -42,6 +44,24 @@ def scan_source(path: str, source: str, added: frozenset[int]) -> tuple[Finding,
     return tuple(findings)
 
 
+def _scan_change(base: str, changed: ChangedFile) -> tuple[Finding, ...]:
+    """Allow indentation-only YAML edits without changing scope or scalar values."""
+    findings = scan_source(changed.path, changed.source, changed.added_lines)
+    if not findings or not changed.path.endswith((".yaml", ".yml")):
+        return findings
+    previous = base_source(base, changed.path)
+    if previous is None or [line.lstrip(" ") for line in previous.splitlines()] != [
+        line.lstrip(" ") for line in changed.source.splitlines()
+    ]:
+        return findings
+    try:
+        if yaml.emit(yaml.parse(previous)) == yaml.emit(yaml.parse(changed.source)):
+            return ()
+    except yaml.YAMLError:
+        return findings
+    return findings
+
+
 def main(arguments: list[str] | None = None) -> int:
     """Check changed files for newly introduced suppressions."""
     parser = argparse.ArgumentParser()
@@ -52,5 +72,5 @@ def main(arguments: list[str] | None = None) -> int:
         "suppressions",
         args.output,
         lambda: changed_files(args.base, SUFFIXES),
-        lambda changed: scan_source(changed.path, changed.source, changed.added_lines),
+        lambda changed: _scan_change(args.base, changed),
     )
