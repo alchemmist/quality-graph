@@ -70,8 +70,8 @@ both point to the reviewed merge commit, all five packages report 0.2.18, and no
 exists. Stop on any mismatch. Tag that commit without another version change:
 
 ```bash
-git tag -a v0.2.18 -m 'release v0.2.18' HEAD
-git push origin refs/tags/v0.2.18
+git tag -a v0.2.18 -m 'release v0.2.18' refs/heads/main &&
+  git push origin refs/tags/v0.2.18
 ```
 
 Do not create a moving Action tag. Consumers pin the release commit SHA.
