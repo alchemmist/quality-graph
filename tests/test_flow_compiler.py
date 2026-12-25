@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 import yaml
 
-from qg_github.compiler import RELEASE_WORKFLOW, compile_graph, event_projection, project_graph
+from qg_github.compiler import compile_graph, event_projection, project_graph
 from quality_graph_core.graph import DependencyPolicy, Graph
 
 SOURCE = (
@@ -22,15 +22,6 @@ SOURCE = (
     "  main:\n"
     "    trigger: {push: {branches: [main]}}\n"
     "    nodes: {lint: {}, test: {needs: [lint]}}\n"
-    "  release:\n"
-    "    trigger: workflow-dispatch\n"
-    "    concurrency: production\n"
-    "    presentation: release\n"
-    "    nodes:\n"
-    "      lint: {}\n"
-    "      test:\n"
-    "        needs: [lint]\n"
-    "        checkpoint: {environment: prestable, observation-seconds: 3600}\n"
 )
 
 
@@ -45,7 +36,7 @@ def test_github_rejects_cleanup_and_artifacts_declared_on_operations() -> None:
         compile_graph(Graph.from_yaml(source))
 
 
-def test_compile_explicit_flows_separates_execution_and_release_contract() -> None:
+def test_compile_explicit_flows_separates_pr_and_push() -> None:
     compiled = compile_graph(Graph.from_yaml(SOURCE))
     files = {str(item.path): item.content for item in compiled.files}
     review = yaml.safe_load(files[".github/workflows/quality-graph.yml"])
@@ -54,9 +45,7 @@ def test_compile_explicit_flows_separates_execution_and_release_contract() -> No
 
     assert review["jobs"]["test"]["needs"] == ["lint"]
     assert "needs" not in main["jobs"]["test"]
-    assert "quality-graph-release.yml" not in " ".join(files)
-    assert manifest["flows"]["release"]["execution"] == "design-only"
-    assert manifest["flows"]["release"]["nodes"][1]["checkpoint"]["observation-seconds"] == 3600
+    assert set(manifest["flows"]) == {"review", "main"}
     collect = main["jobs"]["lint"]["steps"][1]["with"]
     assert collect["flow-id"] == "main"
     assert collect["operation-id"] == "lint"
@@ -69,7 +58,7 @@ def test_explicit_flow_selection_and_named_concurrency() -> None:
     assert event_projection(graph, "push").nodes == graph.for_flow("main").nodes
     assert project_graph(graph, "push").flow_id == "main"
     with pytest.raises(ValueError, match="original declaration"):
-        compile_graph(graph.for_flow("release"))
+        compile_graph(graph.for_flow("review"))
     with pytest.raises(ValueError, match="no flow"):
         project_graph(graph, "missing")
     only_main = replace(graph, flows=(replace(graph.flows[1], concurrency="checks"),))
@@ -82,11 +71,8 @@ def test_explicit_flow_selection_and_named_concurrency() -> None:
     assert workflow["concurrency"] == {"group": "quality-graph-checks", "cancel-in-progress": False}
 
 
-def test_tag_release_and_branch_checks_share_push_without_sharing_jobs() -> None:
+def test_pr_and_branch_checks_share_operations_without_sharing_jobs() -> None:
     graph = Graph.from_yaml(SOURCE)
-    review, main, release = graph.flows
-    tag_plan = replace(release, trigger="push", tags=("v*",))
-    graph = replace(graph, flows=(tag_plan, review, main))
 
     assert project_graph(graph, "push") == graph.for_flow("main")
     push = event_projection(graph, "push")
@@ -102,7 +88,6 @@ def test_tag_release_and_branch_checks_share_push_without_sharing_jobs() -> None
         ".github/workflows/quality-graph-publish.yml",
         ".quality-graph/manifest.json",
     }
-    assert compiled.retired_if_generated == (RELEASE_WORKFLOW,)
 
 
 def test_flow_command_and_unicode_title_are_bound_to_manifest_digest() -> None:
@@ -162,24 +147,6 @@ def test_explicit_manifest_and_workflow_provenance_are_complete() -> None:
             "nodes": [
                 {"id": "lint", "operation": "lint", "needs": [], "checkpoint": {}},
                 {"id": "test", "operation": "test", "needs": ["lint"], "checkpoint": {}},
-            ],
-        },
-        "release": {
-            "trigger": "workflow-dispatch",
-            "branches": [],
-            "inputs": {},
-            "dependencies": "graph",
-            "presentation": "release",
-            "concurrency": "production",
-            "execution": "design-only",
-            "nodes": [
-                {"id": "lint", "operation": "lint", "needs": [], "checkpoint": {}},
-                {
-                    "id": "test",
-                    "operation": "test",
-                    "needs": ["lint"],
-                    "checkpoint": {"environment": "prestable", "observation-seconds": 3600},
-                },
             ],
         },
     }
@@ -248,22 +215,6 @@ def test_required_check_requires_pr_presentation() -> None:
                 ),
             )
         )
-
-
-def test_release_only_contract_preserves_dispatch_inputs_without_workflows() -> None:
-    graph = Graph.from_yaml(SOURCE)
-    release = replace(graph.flows[2], inputs={"version": {"type": "string", "required": True}})
-    compiled = compile_graph(replace(graph, flows=(release,)))
-    assert [str(item.path) for item in compiled.files] == [".quality-graph/manifest.json"]
-    assert {str(path) for path in compiled.retired_files} == {
-        ".github/workflows/quality-graph.yml",
-        ".github/workflows/quality-graph-push.yml",
-        ".github/workflows/quality-graph-publish.yml",
-    }
-    manifest = json.loads(compiled.files[0].content)
-    assert manifest["flows"]["release"]["inputs"] == {
-        "version": {"type": "string", "required": True}
-    }
 
 
 def test_required_check_accepts_enabled_pr_presentation() -> None:
@@ -345,26 +296,3 @@ def test_titled_shard_steps() -> None:
         assert op.steps[0].environment == {"MODE": "strict"}
     with pytest.raises(ValueError, match="steps cannot override QG_ITEM"):
         Graph.from_yaml(source.replace("MODE: strict", "QG_ITEM: api"))
-
-
-def test_default_branch_release_coexists_with_push_ci() -> None:
-    source = SOURCE.replace(
-        "trigger: workflow-dispatch",
-        "trigger: {push: {branches: [main]}}\n    execution: github-actions",
-    ).split("        checkpoint:")[0]
-    files = {str(f.path): f.content for f in compile_graph(Graph.from_yaml(source)).files}
-    release = yaml.safe_load(files[str(RELEASE_WORKFLOW)])
-    assert release["on"] == {"push": {"branches": ["main"]}}
-    assert release["jobs"]["test"]["needs"] == ["lint"]
-    assert "repository.default_branch" in release["jobs"]["test"]["if"]
-    assert ".github/workflows/quality-graph-push.yml" in files
-    with pytest.raises(ValueError, match="default branch only"):
-        compile_graph(Graph.from_yaml(source.replace("branches: [main]", "branches: [other]")))
-
-    special = source.replace("branches: [main]", "branches: [main+]").replace(
-        "runtime: {action:",
-        "provider:\n  name: github\n  configuration:\n"
-        "    default-branch: main+\n    runtime: {action:",
-    )
-    files = {str(f.path): f.content for f in compile_graph(Graph.from_yaml(special)).files}
-    assert yaml.safe_load(files[str(RELEASE_WORKFLOW)])["on"]["push"]["branches"] == [r"main\+"]

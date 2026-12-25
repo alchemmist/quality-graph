@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.integration
 
 
-@pytest.mark.parametrize("presentation", ["none", "release"])
+@pytest.mark.parametrize("presentation", ["none"])
 def test_non_pr_collection_strips_producer_controls_and_preserves_raw_reports(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],

@@ -38,13 +38,11 @@ SERVICE_ALIAS_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")
 SERVICE_COMMAND_RE = re.compile(r"[^$\x00-\x1f\x7f]{1,512}")
 
 CAPABILITIES = ProviderCapabilities(
-    events=frozenset({"pull-request", "push", "workflow-dispatch"}),
+    events=frozenset({"pull-request", "push"}),
     presentations={
-        "none": frozenset({"pull-request", "push", "workflow-dispatch"}),
+        "none": frozenset({"pull-request", "push"}),
         "gitlab-mr": frozenset({"pull-request"}),
-        "release": frozenset({"push", "workflow-dispatch"}),
     },
-    execution_modes=frozenset({"design-only", "github-actions"}),
 )
 
 
@@ -139,22 +137,14 @@ def execution_graphs(graph: Graph) -> tuple[tuple[str, str, Graph], ...]:
         result: list[tuple[str, str, Graph]] = []
         events: set[str] = set()
         for flow in graph.flows:
-            if flow.is_release:
-                if flow.execution == "design-only":
-                    continue
-                message = "GitLab executable release flows are not supported"
-                raise ValueError(message)
             if flow.trigger not in {"pull-request", "push"} or flow.trigger in events:
                 message = "GitLab supports at most one MR flow and one branch flow"
                 raise ValueError(message)
             if flow.presentation not in {"none", "gitlab-mr"}:
                 message = "GitLab flows require none or gitlab-mr presentation"
                 raise ValueError(message)
-            if flow.concurrency is not None or flow.execution != "design-only":
-                message = (
-                    "GitLab quality flows do not support custom concurrency "
-                    "or release execution overrides"
-                )
+            if flow.concurrency is not None:
+                message = "GitLab quality flows do not support custom concurrency"
                 raise ValueError(message)
             events.add(flow.trigger)
             projected = project_event(graph, flow.trigger, flow_id=flow.id)
@@ -204,8 +194,8 @@ def _validate_node(node: Node, profile: Profile) -> None:
         if step.shell not in {None, "sh", "bash"}:
             message = "GitLab steps support sh or bash"
             raise ValueError(message)
-    if node.deployment_environment or node.permissions is not None:
-        message = "GitLab quality jobs do not accept deployment permissions or environments"
+    if node.permissions is not None:
+        message = "GitLab quality jobs do not accept job permissions"
         raise ValueError(message)
     if profile.permissions not in (None, {}, {"contents": "read"}):
         message = "GitHub permissions cannot be applied to GitLab quality jobs"
