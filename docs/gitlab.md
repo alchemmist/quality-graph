@@ -315,7 +315,7 @@ from traces and restrict artifact access in GitLab.
 - The MR note includes a status table, a size-limited Mermaid dependency diagram,
   a text dependency listing, findings and job links. Use new `/qg` comments for approvals.
 - GitHub `uses`, GitHub runner labels, deployment permission escape hatches,
-  custom flow concurrency lanes, executable release flows, merged-results pipelines and merge trains are not
+  custom flow concurrency lanes, merged-results pipelines and merge trains are not
   translated implicitly. Unsupported settings fail validation or execution.
 - The execution image must support the Python runtime. Arbitrary GitLab YAML
   fragments and service escape hatches are not part of this first interface.

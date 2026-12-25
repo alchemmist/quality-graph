@@ -217,7 +217,7 @@ def test_gitlab_rejects_incompatible_execution_profiles(field: str, value: JsonV
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("shell", "pwsh"), ("permissions", {"contents": "read"}), ("environment", "production")],
+    [("shell", "pwsh"), ("permissions", {"contents": "read"})],
 )
 def test_gitlab_rejects_non_quality_job_escape_hatches(field: str, value: JsonValue) -> None:
     source = yaml.safe_load(starter("main"))
@@ -258,7 +258,7 @@ def flow_source() -> dict[str, JsonValue]:
     return source
 
 
-def test_gitlab_preserves_release_plans_without_executing_them() -> None:
+def test_gitlab_rejects_tag_flows() -> None:
     source = flow_source()
     flows = source["flows"]
     assert isinstance(flows, dict)
@@ -267,9 +267,7 @@ def test_gitlab_preserves_release_plans_without_executing_them() -> None:
         "concurrency": "release",
         "nodes": {"quality": {}},
     }
-    assert len(compile_graph(Graph.from_yaml(yaml.safe_dump(source))).files) == 3
-    flows["release"]["execution"] = "github-actions"
-    with pytest.raises(ValueError, match="executable release flows"):
+    with pytest.raises(ValueError, match="unknown fields"):
         compile_graph(Graph.from_yaml(yaml.safe_dump(source)))
 
 
@@ -324,7 +322,7 @@ def test_gitlab_rejects_ignored_flow_overrides(field: str, value: str) -> None:
     flow = flows["main"]
     assert isinstance(flow, dict)
     flow[field] = value
-    with pytest.raises(ValueError, match=r"overrides|release flows"):
+    with pytest.raises(ValueError, match=r"custom concurrency|unknown fields"):
         compile_graph(Graph.from_yaml(yaml.safe_dump(source)))
 
 

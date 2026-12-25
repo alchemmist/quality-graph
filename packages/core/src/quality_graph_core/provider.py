@@ -26,7 +26,6 @@ class ProviderCapabilities:
 
     events: frozenset[str]
     presentations: Mapping[str, frozenset[str]]
-    execution_modes: frozenset[str]
     profile_defaults: ProfileDefaults = field(default_factory=ProfileDefaults)
 
     def validate(self, graph: Graph) -> None:
@@ -50,12 +49,6 @@ class ProviderCapabilities:
             if flow.trigger not in self.presentations[flow.presentation]:
                 message = "presentation adapter is incompatible with flow trigger"
                 raise ValueError(message)
-            if flow.presentation == "release" and not flow.is_release:
-                message = "presentation adapter is incompatible with flow trigger"
-                raise ValueError(message)
-            if flow.execution not in self.execution_modes:
-                message = f"unsupported release execution mode: {flow.execution}"
-                raise ValueError(message)
 
 
 @dataclass(frozen=True)
@@ -74,7 +67,6 @@ class GeneratedProject:
     graph_digest: str
     files: tuple[GeneratedFile, ...]
     retired_files: tuple[PurePosixPath, ...] = ()
-    retired_if_generated: tuple[PurePosixPath, ...] = ()
 
 
 @runtime_checkable

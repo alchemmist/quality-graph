@@ -215,7 +215,6 @@ class Node:
     operation_id: str | None = None
     steps: tuple[Step, ...] = ()
     permissions: Mapping[str, str] | None = None
-    deployment_environment: Mapping[str, str] = field(default_factory=dict)
     after_script: tuple[str, ...] = ()
     artifact_paths: tuple[str, ...] = ()
 
@@ -261,7 +260,6 @@ class Operation:
     diff_only: bool = False
     steps: tuple[Step, ...] = ()
     permissions: Mapping[str, str] | None = None
-    deployment_environment: Mapping[str, str] = field(default_factory=dict)
     after_script: tuple[str, ...] = ()
     artifact_paths: tuple[str, ...] = ()
 
@@ -285,7 +283,6 @@ class Operation:
             operation_id=self.id,
             steps=self.steps,
             permissions=self.permissions,
-            deployment_environment=self.deployment_environment,
             after_script=self.after_script,
             artifact_paths=self.artifact_paths,
         )
@@ -298,7 +295,6 @@ class FlowNode:
     id: str
     operation: str
     needs: tuple[str, ...] = ()
-    checkpoint: Mapping[str, JsonValue] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -311,19 +307,7 @@ class Flow:
     dependencies: DependencyPolicy = DependencyPolicy.GRAPH
     presentation: str = "none"
     branches: tuple[str, ...] = ()
-    inputs: Mapping[str, JsonValue] = field(default_factory=dict)
     concurrency: str | None = None
-    tags: tuple[str, ...] = ()
-    execution: str = "design-only"
-
-    @property
-    def is_release(self) -> bool:
-        """Identify manual and tag-triggered release flows."""
-        return (
-            self.trigger == "workflow-dispatch"
-            or bool(self.tags)
-            or (self.trigger == "push" and self.presentation == "release")
-        )
 
 
 @dataclass(frozen=True)
@@ -584,7 +568,6 @@ def _parse_operation(name: str, data: dict[str, JsonValue]) -> Operation:
         diff_only,
         node.steps,
         node.permissions,
-        node.deployment_environment,
         node.after_script,
         node.artifact_paths,
     )
@@ -593,18 +576,14 @@ def _parse_operation(name: str, data: dict[str, JsonValue]) -> Operation:
 def _parse_flow(name: str, data: dict[str, JsonValue]) -> Flow:
     _reject_unknown(
         data,
-        {"trigger", "nodes", "dependencies", "presentation", "concurrency", "execution"},
+        {"trigger", "nodes", "dependencies", "presentation", "concurrency"},
         f"flow {name}",
     )
-    trigger, branches, inputs, tags = _parse_trigger(data.get("trigger"))
-    branch_release = trigger == "push" and bool(branches) and data.get("presentation") == "release"
-    if "execution" in data and not (tags or trigger == "workflow-dispatch" or branch_release):
-        message = "execution mode is only configurable for release flows"
-        raise ValueError(message)
+    trigger, branches = _parse_trigger(data.get("trigger"))
     nodes: list[FlowNode] = []
     for node_id, value in _mapping(data.get("nodes"), f"flow {name} nodes").items():
         placement = JSON.object(value, f"flow {name} node {node_id}")
-        _reject_unknown(placement, {"operation", "needs", "checkpoint"}, "flow node")
+        _reject_unknown(placement, {"operation", "needs"}, "flow node")
         nodes.append(
             FlowNode(
                 node_id,
@@ -613,7 +592,6 @@ def _parse_flow(name: str, data: dict[str, JsonValue]) -> Flow:
                     JSON.string(item, "dependency")
                     for item in JSON.array(placement.get("needs", []), "needs")
                 ),
-                _mapping(placement.get("checkpoint", {}), "checkpoint"),
             )
         )
     return Flow(
@@ -624,90 +602,41 @@ def _parse_flow(name: str, data: dict[str, JsonValue]) -> Flow:
             JSON.string(
                 data.get(
                     "dependencies",
-                    "none" if trigger == "push" and not tags and not branch_release else "graph",
+                    "none" if trigger == "push" else "graph",
                 ),
                 "dependencies",
             )
         ),
         JSON.string(data.get("presentation", "none"), "presentation"),
         branches,
-        inputs,
         JSON.optional_string(data.get("concurrency"), "flow concurrency"),
-        tags,
-        JSON.string(data.get("execution", "design-only"), "release execution"),
     )
 
 
 def _parse_trigger(
     value: JsonValue,
-) -> tuple[str, tuple[str, ...], Mapping[str, JsonValue], tuple[str, ...]]:
+) -> tuple[str, tuple[str, ...]]:
     if isinstance(value, str):
         _identifier(value, "flow trigger")
         if value == "push":
-            message = "trigger must be pull-request, workflow-dispatch or a push branch mapping"
+            message = "trigger must be pull-request or a push branch mapping"
             raise ValueError(message)
-        return value, (), {}, ()
+        return value, ()
     data = JSON.object(value, "flow trigger")
-    if len(data) != 1 or not set(data) <= {"push", "workflow-dispatch"}:
+    if set(data) != {"push"}:
         message = "flow trigger must select exactly one supported event"
         raise ValueError(message)
     trigger, raw = next(iter(data.items()))
     configuration = JSON.object(raw, "trigger configuration")
-    if trigger == "push":
-        _reject_unknown(configuration, {"branches", "tags"}, "push trigger")
-        if ("branches" in configuration) == ("tags" in configuration):
-            message = "push trigger must select exactly one of branches or tags"
-            raise ValueError(message)
-        selection = "tags" if "tags" in configuration else "branches"
-        branches = tuple(
-            JSON.string(item, "push branch")
-            for item in JSON.array(configuration[selection], f"push {selection}")
-        )
-        if (
-            not branches
-            or len(set(branches)) != len(branches)
-            or any(not item for item in branches)
-        ):
-            message = f"push {selection} must be nonempty and unique"
-            raise ValueError(message)
-        return (trigger, (), {}, branches) if selection == "tags" else (trigger, branches, {}, ())
-    _reject_unknown(configuration, {"inputs"}, "dispatch trigger")
-    inputs = _mapping(configuration.get("inputs", {}), "dispatch inputs")
-    for name, raw_input in inputs.items():
-        _identifier(name, "dispatch input")
-        _validate_dispatch_input(JSON.object(raw_input, f"input {name}"))
-    return trigger, (), inputs, ()
-
-
-def _validate_dispatch_input(data: dict[str, JsonValue]) -> None:
-    _reject_unknown(
-        data, {"type", "description", "required", "default", "options"}, "dispatch input"
+    _reject_unknown(configuration, {"branches"}, "push trigger")
+    branches = tuple(
+        JSON.string(item, "push branch")
+        for item in JSON.array(configuration.get("branches", []), "push branches")
     )
-    kind = JSON.string(data.get("type"), "input type")
-    if kind not in {"string", "boolean", "number", "choice", "environment"}:
-        message = f"unsupported dispatch input type: {kind}"
+    if not branches or len(set(branches)) != len(branches) or any(not item for item in branches):
+        message = "push branches must be nonempty and unique"
         raise ValueError(message)
-    JSON.string(data.get("description", ""), "input description")
-    JSON.boolean(data.get("required", False), "input required")
-    options = tuple(
-        JSON.string(item, "input option")
-        for item in JSON.array(data.get("options", []), "input options")
-    )
-    if (kind == "choice") != bool(options) or len(set(options)) != len(options):
-        message = "only choice inputs require nonempty unique options"
-        raise ValueError(message)
-    if "default" in data:
-        default = data["default"]
-        valid = (
-            isinstance(default, bool)
-            if kind == "boolean"
-            else isinstance(default, int | float) and not isinstance(default, bool)
-            if kind == "number"
-            else isinstance(default, str) and (kind != "choice" or default in options)
-        )
-        if not valid:
-            message = "dispatch input default must match its type and options"
-            raise ValueError(message)
+    return trigger, branches
 
 
 def _validate_flows(graph: Graph) -> None:
@@ -734,14 +663,8 @@ def _validate_flow_settings(flow: Flow) -> None:
     _identifier(flow.id, "flow")
     _identifier(flow.trigger, "flow trigger")
     _identifier(flow.presentation, "presentation adapter")
-    _identifier(flow.execution, "release execution mode")
     if not flow.nodes:
         message = f"flow {flow.id} must contain at least one node"
-        raise ValueError(message)
-    if flow.is_release and (
-        not flow.concurrency or flow.dependencies is not DependencyPolicy.GRAPH
-    ):
-        message = "release flows require an exclusive concurrency lane and graph dependencies"
         raise ValueError(message)
     if flow.concurrency is not None:
         _identifier(flow.concurrency, "flow concurrency lane")
@@ -760,30 +683,11 @@ def _validate_flow(
         if operation.diff_only and flow.trigger != "pull-request":
             message = f"diff-only operation must remain PR-only: {operation.id}"
             raise ValueError(message)
-        _validate_checkpoint(
-            node.checkpoint, "workflow-dispatch" if flow.is_release else flow.trigger
-        )
         resolved.append(operation.place(node, DependencyPolicy.GRAPH))
     nodes = tuple(resolved)
     _validate_node_references(
         nodes, {profile.id: profile for profile in profiles}, _unique_nodes(nodes)
     )
-
-
-def _validate_checkpoint(data: Mapping[str, JsonValue], trigger: str) -> None:
-    if not data:
-        return
-    if trigger != "workflow-dispatch":
-        message = "checkpoints are only supported in release flow contracts"
-        raise ValueError(message)
-    _reject_unknown(data, {"environment", "approval", "observation-seconds"}, "checkpoint")
-    if not JSON.string(data.get("environment"), "checkpoint environment").strip():
-        message = "checkpoint environment must not be empty"
-        raise ValueError(message)
-    JSON.boolean(data.get("approval", False), "checkpoint approval")
-    if JSON.integer(data.get("observation-seconds", 0), "observation seconds") < 0:
-        message = "observation seconds must not be negative"
-        raise ValueError(message)
 
 
 def _parse_profile(name: str, data: dict[str, JsonValue]) -> Profile:
@@ -834,7 +738,6 @@ def _parse_node(name: str, data: dict[str, JsonValue]) -> Node:
         "timeout-minutes",
         "steps",
         "permissions",
-        "environment",
         "after-script",
         "artifacts",
     }
@@ -859,7 +762,6 @@ def _parse_node(name: str, data: dict[str, JsonValue]) -> Node:
         permissions=_string_mapping(data["permissions"], "operation permissions")
         if "permissions" in data
         else None,
-        deployment_environment=_parse_deployment_environment(data.get("environment")),
         after_script=_parse_after_script(name, data),
         artifact_paths=_parse_artifact_paths(name, data),
     )
@@ -915,22 +817,6 @@ def _parse_execution_steps(data: dict[str, JsonValue]) -> tuple[Step, ...]:
         message = "execution steps must not be empty"
         raise ValueError(message)
     return tuple(steps)
-
-
-def _parse_deployment_environment(value: JsonValue) -> Mapping[str, str]:
-    if value is None:
-        return {}
-    data = (
-        {"name": value}
-        if isinstance(value, str)
-        else _string_mapping(value, "deployment environment")
-    )
-    _reject_unknown(data, {"name", "url"}, "deployment environment")
-    name = data.get("name", "")
-    if not name.strip() or len(name) > MAX_NODE_TITLE_LENGTH or "${{" in name:
-        message = "deployment environment needs a literal nonempty name of at most 255 characters"
-        raise ValueError(message)
-    return data
 
 
 def _parse_node_events(name: str, data: dict[str, JsonValue]) -> tuple[str, ...]:

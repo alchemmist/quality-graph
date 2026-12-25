@@ -1,13 +1,10 @@
 # Releases
 
-The release pipeline is declared in the `release` flow of `qg.yaml` and compiled into
-`.github/workflows/release.yml`. Edit the declaration and run `make graph-generate`; do not edit
-the generated workflow. The workflow path and the four existing PyPI environments remain unchanged,
-so existing Trusted Publisher bindings continue to apply.
+Edit `.github/workflows/release.yml` directly. This native GitHub Actions workflow is independent of `qg generate`. Keep its path and PyPI environment names stable for Trusted Publishing.
 
 The release build operation retains checkout, dependency installation, version verification,
 the complete quality gate, and five artifact uploads. Five isolated publishing operations
-download those artifacts; GitHub Release creation depends on all five publishers. The flow
+download those artifacts; GitHub Release creation depends on all five publishers. The workflow
 serializes active releases without cancelling them. Failed-job reruns use retained artifacts;
 duplicate publication is rejected by the external publishers rather than silently ignored.
 
@@ -42,7 +39,7 @@ instead of registering a duplicate pending publisher.
 
 GitHub Release creation remains blocked until every package publisher succeeds.
 The five publishers contribute ten distribution files. Publication failures are
-visible; the release flow does not silently skip an unpublished provider.
+visible; the release workflow does not silently skip an unpublished provider.
 
 The release workflow builds and verifies distributions in an unprivileged job. Five isolated
 publication jobs receive only `id-token: write`, and PyPI creates attestations through Trusted
@@ -53,7 +50,8 @@ Release procedure:
 
 1. confirm all five Trusted Publishers and their five named environments are configured;
 1. update local `main` so it exactly matches `origin/main` with a clean working tree;
-1. run `make release-patch`, `make release-minor`, or `make release-major`;
+1. for a new version, run `make release-patch`, `make release-minor`, or `make release-major`;
+   if the merged PR already bumped the version, use the tag-only procedure below instead;
 1. wait for all PyPI publication jobs and the GitHub Release job;
 1. install the exact versions from PyPI in a clean environment and validate the Action from a
    separate repository. For GitLab, repeat the local MR end-to-end scenario using
@@ -63,6 +61,18 @@ The release targets update all five workspace versions and `uv.lock`, run the co
 quality gate, create one `release vX.Y.Z` commit and annotated tag, then atomically push `main` and
 the tag. They stop before commit, tag, or push if the tree is dirty, local `main` differs from
 `origin/main`, workspace versions disagree, the tag exists, or any check fails.
+
+### Tagging a version already bumped in a PR
+
+For v0.2.18, **do not run `make release-patch`**: it would bump to 0.2.19. After green CI and
+merge, fetch `origin/main` and all tags. Confirm that the clean local `main` and `origin/main`
+both point to the reviewed merge commit, all five packages report 0.2.18, and no v0.2.18 tag
+exists. Stop on any mismatch. Tag that commit without another version change:
+
+```bash
+git tag -a v0.2.18 -m 'release v0.2.18' refs/heads/main &&
+  git push origin refs/tags/v0.2.18
+```
 
 Do not create a moving Action tag. Consumers pin the release commit SHA.
 
