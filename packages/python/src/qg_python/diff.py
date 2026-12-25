@@ -58,6 +58,19 @@ def patch_for_base(base: str) -> str:
     return completed.stdout.decode()
 
 
+def base_source(base: str, path: str) -> str | None:
+    """Read the same path at the diff merge base, if it exists."""
+    if GIT is None:
+        return None
+    run = partial(anyio.run_process, check=False)
+    ancestor = anyio.run(run, [GIT, "merge-base", validated_base(base), "HEAD"])
+    if ancestor.returncode:
+        return None
+    revision = ancestor.stdout.decode().strip()
+    blob = anyio.run(run, [GIT, "cat-file", "blob", f"{revision}:{path}"])
+    return None if blob.returncode else blob.stdout.decode()
+
+
 def added_lines_by_path(patch: str) -> dict[str, frozenset[int]]:
     """Parse added destination line numbers from a unified Git patch."""
     path: str | None = None

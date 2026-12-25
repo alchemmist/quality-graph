@@ -9,7 +9,10 @@ description = "Reusable Python quality gates for Quality Graph"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
-dependencies = ["anyio>=4.11.0"]
+dependencies = [
+    "anyio>=4.11.0",
+    "pyyaml>=6.0.2",
+]
 
 [project.urls]
 Homepage = "https://quality-graph.xyz/"
