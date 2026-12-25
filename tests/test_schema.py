@@ -88,3 +88,33 @@ def test_graph_schema_describes_node_cleanup_and_artifact_paths() -> None:
     operation = schema["$defs"]["operation"]["properties"]
     assert operation["after-script"] == after_script
     assert operation["artifacts"] == artifacts
+
+
+def test_graph_schema_describes_decisions_ports_and_joins_for_flows_and_dags() -> None:
+    schema = graph_schema_value()
+    definitions = schema["$defs"]
+    decision = definitions["decision"]
+    assert decision["required"] == ["type", "condition"]
+    fields = decision["properties"]
+    assert fields["type"] == {"const": "decision"}
+    assert "operation" not in fields
+    assert fields["join"] == {"const": "active"}
+    condition = fields["condition"]
+    assert condition["minProperties"] == condition["maxProperties"] == 1
+    assert condition["additionalProperties"] is False
+    assert condition["properties"]["event"]["enum"] == ["pull_request", "push"]
+    pattern = condition["properties"]["changed"]["items"]["pattern"]
+    assert re.fullmatch(pattern, "src/**")
+    assert not re.fullmatch(pattern, "src/../file")
+    dependency = definitions["dependency"]["pattern"]
+    for value in ("gate", "gate.true", "gate.false"):
+        assert re.fullmatch(dependency, value)
+    assert not re.fullmatch(dependency, "gate.invalid")
+    for placements in (
+        definitions["flow"]["properties"]["nodes"],
+        schema["properties"]["dags"]["additionalProperties"],
+    ):
+        operation, synthetic = placements["additionalProperties"]["oneOf"]
+        assert synthetic == {"$ref": "#/$defs/decision"}
+        assert operation["properties"]["needs"] == fields["needs"]
+        assert operation["properties"]["join"] == fields["join"]

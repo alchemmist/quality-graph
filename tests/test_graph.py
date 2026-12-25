@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -461,3 +462,136 @@ def test_root_profile_leaves_execution_defaults_to_the_provider() -> None:
     profile = Profile("default")
     assert profile.runner is None
     assert profile.permissions is None
+
+
+DECISION_FLOW = (
+    "version: 0\nprofiles: {default: {}}\n"
+    "flows:\n  review:\n    trigger: pull-request\n    nodes:\n"
+    "      gate: {type: decision, condition: {branch: release/main}}\n"
+)
+
+
+@pytest.mark.parametrize("operations", ["", "operations: {}\n"])
+def test_decision_only_flow_needs_no_operation(operations: str) -> None:
+    graph = Graph.from_yaml(DECISION_FLOW + operations)
+    assert not graph.operations
+    (gate,) = graph.for_flow("review").nodes
+    assert gate.condition == {"branch": "release/main"}
+    assert gate.step == Step(run=":")
+    assert gate.profile == "default"
+    assert gate.operation_id == "gate"
+
+
+def test_shared_decision_is_not_an_operation_or_an_override_target() -> None:
+    source = (
+        "version: 0\nprofiles: {default: {}}\n"
+        "operations: {gate: {run: unrelated}, lint: {run: lint}, finish: {run: finish}}\n"
+        "dags:\n  checks:\n"
+        "    gate: {type: decision, condition: {event: push}}\n"
+        "    lint: {needs: [gate.true]}\n"
+        "flows:\n  main:\n    trigger: {push: {branches: [main]}}\n    dag: checks\n"
+        "    nodes: {finish: {after-required: true, join: active}}\n"
+    )
+    gate, lint, finish = Graph.from_yaml(source).for_flow("main").nodes
+    assert gate.condition == {"event": "push"}
+    assert gate.step.run != "unrelated"
+    assert lint.ports == {"gate": True}
+    assert finish.needs == ("lint",)
+    with pytest.raises(ValueError, match="override target"):
+        Graph.from_yaml(source + "    overrides: {gate: lint}\n")
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "{}",
+        "{branch: main, event: push}",
+        "{script: arbitrary}",
+        "{event: unknown}",
+        "{branch: ''}",
+        "{branch: 'main || true'}",
+        "{branch: '${{ github.ref }}'}",
+        "{branch: 'release/*'}",
+        "{changed: src}",
+        "{changed: []}",
+        "{changed: [a, a]}",
+        "{changed: [42]}",
+        "{changed: ['/src/**']}",
+        "{changed: ['src//*.py']}",
+        "{changed: ['../src/**']}",
+        "{changed: ['src/../file.txt']}",
+        "{changed: ['src/./file.txt']}",
+        "{changed: ['src\\*.py']}",
+        "{changed: ['$(echo hi)']}",
+        "{changed: ['${{ secrets.TOKEN }}']}",
+    ],
+)
+def test_decisions_reject_unsafe_or_ambiguous_conditions(condition: str) -> None:
+    with pytest.raises((TypeError, ValueError), match="decision"):
+        Graph.from_yaml(DECISION_FLOW.replace("{branch: release/main}", condition))
+
+
+@pytest.mark.parametrize(
+    ("replacement", "error"),
+    [
+        ("type: decision", "condition"),
+        ("type: arbitrary", "type must be decision"),
+        ("condition: {event: push}", "unknown fields"),
+        ("type: decision, condition: {event: push}, operation: lint", "unknown fields"),
+        ("type: decision, condition: {event: push}, run: echo", "unknown fields"),
+        ("type: decision, condition: {event: push}, needs: [gate.false]", "exclude itself"),
+        ("type: decision, condition: {event: push}, needs: [lint]", "cycle"),
+    ],
+)
+def test_decisions_reject_invalid_contracts_and_cycles(replacement: str, error: str) -> None:
+    source = DECISION_FLOW.replace("type: decision, condition: {branch: release/main}", replacement)
+    with pytest.raises((TypeError, ValueError), match=error):
+        Graph.from_yaml(
+            source + "      lint: {needs: [gate.true]}\noperations: {lint: {run: lint}}"
+        )
+
+
+@pytest.mark.parametrize(
+    ("fields", "error"),
+    [
+        ("needs: [gate]", "requires a .true or .false"),
+        ("needs: [gate.other]", "invalid decision port"),
+        ("needs: [gate.true.false]", "invalid decision port"),
+        ("needs: [gate.true, gate.false]", "unique"),
+        ("needs: [gate.true, gate.true]", "unique"),
+        ("needs: [missing.false]", "unknown dependencies"),
+        ("needs: [lint.true]", "only decision dependencies"),
+        ("needs: [gate.true], join: all", "join must be active"),
+        ("join: active", "requires dependencies"),
+    ],
+)
+def test_flow_rejects_invalid_ports_and_joins(fields: str, error: str) -> None:
+    with pytest.raises(ValueError, match=error):
+        Graph.from_yaml(
+            DECISION_FLOW
+            + "      lint: {}\n"
+            + f"      check: {{{fields}}}\n"
+            + "operations: {lint: {run: lint}, check: {run: check}}\n"
+        )
+
+
+def test_programmatic_decision_cannot_replace_operation_or_use_unknown_ports() -> None:
+    graph = Graph.from_yaml(DECISION_FLOW)
+    (flow,) = graph.flows
+    (gate,) = flow.nodes
+    with pytest.raises(ValueError, match="cannot reference an operation"):
+        replace(graph, flows=(replace(flow, nodes=(replace(gate, operation="lint"),)),))
+    with pytest.raises(ValueError, match="ports must map dependencies"):
+        replace(graph, flows=(replace(flow, nodes=(replace(gate, ports={"other": True}),)),))
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        "trigger: pull-request\n    dependencies: none",
+        "trigger: {push: {branches: [main]}}",
+    ],
+)
+def test_decisions_require_graph_dependencies(settings: str) -> None:
+    with pytest.raises(ValueError, match="require graph dependencies"):
+        Graph.from_yaml(DECISION_FLOW.replace("trigger: pull-request", settings))
