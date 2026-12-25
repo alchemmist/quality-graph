@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import base64
+import re
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
+import yaml
+
 from qg_github.artifacts import ArtifactError, DeclarationMismatchError, download_results
-from qg_github.compiler import compile_graph, pr_contract
+from qg_github.compiler import EXECUTION_WORKFLOW, compile_graph, pr_contract
 from qg_github.fork_runs import UTC_SECOND
 from qg_github.github import GITHUB_PAGE_SIZE, GitHubError
 from qg_github.presentation import pr_presentation_graph
@@ -19,6 +22,7 @@ from quality_graph_core.json_values import JSON
 if TYPE_CHECKING:
     from qg_github.artifacts import ArtifactExpectation
     from qg_github.github import GitHubPort
+    from quality_graph_core.provider import GeneratedProject
     from quality_graph_core.result import JsonValue, Result
 
 MAX_DECLARATION_BYTES = 1_048_576
@@ -48,38 +52,75 @@ def read_pr_results(
     port: GitHubPort, graph: Graph, expectation: ArtifactExpectation, *, completed: bool = True
 ) -> Execution:
     """Verify run provenance while preserving the trusted checks and governance."""
-    try:
-        return _execution(port, graph, expectation, completed=completed)
-    except DeclarationMismatchError as mismatch:
+    mismatch: DeclarationMismatchError | None = None
+    if not completed or not _uses_routing(graph):
         try:
-            head = _head_declaration(port, expectation.head_sha)
-            compiled = compile_graph(head)
-            projected = pr_presentation_graph(head)
-        except (GitHubError, ValueError, TypeError) as error:
-            if isinstance(error, GitHubError) and error.throttled:
-                raise
-            raise mismatch from error
-        if projected is None or compiled.graph_digest == expectation.graph_digest:
+            return _execution(port, graph, expectation, routed=False)
+        except DeclarationMismatchError as error:
+            mismatch = error
+
+    projected, compiled = _verified_head(port, graph, expectation.head_sha, mismatch)
+    if mismatch is not None and compiled.graph_digest == expectation.graph_digest:
+        raise mismatch
+    routed = completed and _uses_routing(projected)
+    if routed:
+        _verify_workflow(port, expectation.head_sha, compiled)
+    current = replace(
+        expectation,
+        graph_digest=compiled.graph_digest,
+        node_ids=frozenset(node.id for node in projected.nodes),
+        flow_id=projected.flow_id,
+        operation_ids={
+            node.id: node.operation_id for node in projected.nodes if node.operation_id is not None
+        },
+    )
+    return _execution(port, projected, current, routed=routed)
+
+
+def _uses_routing(graph: Graph) -> bool:
+    return any(node.condition is not None or node.join_active for node in graph.nodes)
+
+
+def _verified_head(
+    port: GitHubPort, base: Graph, sha: str, mismatch: DeclarationMismatchError | None
+) -> tuple[Graph, GeneratedProject]:
+    """Compile head data against trusted checks even if no artifact carries a digest."""
+    try:
+        head = _head_declaration(port, sha)
+        compiled = compile_graph(head)
+        projected = pr_presentation_graph(head)
+        if projected is not None and _preserves_required_checks(base, projected):
+            return projected, compiled
+    except (RuntimeError, ValueError, TypeError, yaml.YAMLError) as error:
+        if isinstance(error, GitHubError) and error.throttled:
             raise
-        if not _preserves_required_checks(graph, projected):
-            message = (
-                "PR declaration changes existing required checks or governance; "
-                "update the trusted base declaration before accepting these results. "
-                f"Artifact diagnostic: {mismatch}"
-            )
-            raise DeclarationMismatchError(message) from mismatch
-        current = replace(
-            expectation,
-            graph_digest=compiled.graph_digest,
-            node_ids=frozenset(node.id for node in projected.nodes),
-            flow_id=projected.flow_id,
-            operation_ids={
-                node.id: node.operation_id
-                for node in projected.nodes
-                if node.operation_id is not None
-            },
-        )
-        return _execution(port, projected, current, completed=completed)
+        if mismatch is not None:
+            raise mismatch from error
+        message = "PR head declaration could not be verified for routing"
+        raise ArtifactError(message) from error
+    message = (
+        "PR declaration changes existing required checks or governance; "
+        "update the trusted base declaration before accepting these results."
+    )
+    if mismatch is not None:
+        message += f" Artifact diagnostic: {mismatch}"
+    raise DeclarationMismatchError(message) from mismatch
+
+
+def _verify_workflow(port: GitHubPort, sha: str, compiled: GeneratedProject) -> None:
+    """Only trust decision step names emitted by the exact generated PR workflow."""
+    try:
+        workflow = _head_file(port, sha, str(EXECUTION_WORKFLOW))
+    except (RuntimeError, ValueError, TypeError) as error:
+        if isinstance(error, GitHubError) and error.throttled:
+            raise
+        message = "PR head workflow could not be verified for routing"
+        raise ArtifactError(message) from error
+    if not any(
+        item.path == EXECUTION_WORKFLOW and item.content == workflow for item in compiled.files
+    ):
+        message = "PR head workflow does not match the compiled PR declaration"
+        raise ArtifactError(message)
 
 
 def _preserves_required_checks(base: Graph, head: Graph) -> bool:
@@ -92,6 +133,9 @@ def _preserves_required_checks(base: Graph, head: Graph) -> bool:
 
 
 def _head_declaration(port: GitHubPort, sha: str) -> Graph:
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        message = "expected an immutable PR head SHA"
+        raise ValueError(message)
     return Graph.from_yaml(
         _head_file(port, sha, "qg.yaml"), lambda path: _head_file(port, sha, path)
     )
@@ -114,11 +158,8 @@ def _head_file(port: GitHubPort, sha: str, path: str) -> str:
 
 
 def _execution(
-    port: GitHubPort, graph: Graph, expectation: ArtifactExpectation, *, completed: bool
+    port: GitHubPort, graph: Graph, expectation: ArtifactExpectation, *, routed: bool
 ) -> Execution:
-    routed = completed and any(
-        node.condition is not None or node.join_active for node in graph.nodes
-    )
     jobs: dict[str, dict[str, JsonValue]] = {}
     if routed or expectation.run_attempt != 1:
         try:
