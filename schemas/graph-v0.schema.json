@@ -2,8 +2,25 @@
   "$defs": {
     "flow": {
       "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "nodes"
+          ]
+        },
+        {
+          "required": [
+            "dag"
+          ]
+        }
+      ],
       "properties": {
         "concurrency": {
+          "minLength": 0,
+          "pattern": "^[a-z][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "dag": {
           "minLength": 0,
           "pattern": "^[a-z][a-z0-9-]{0,62}$",
           "type": "string"
@@ -20,6 +37,9 @@
           "additionalProperties": {
             "additionalProperties": false,
             "properties": {
+              "after-required": {
+                "type": "boolean"
+              },
               "needs": {
                 "items": {
                   "minLength": 0,
@@ -39,6 +59,19 @@
             "type": "object"
           },
           "minProperties": 1,
+          "propertyNames": {
+            "minLength": 0,
+            "pattern": "^[a-z][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "overrides": {
+          "additionalProperties": {
+            "minLength": 0,
+            "pattern": "^[a-z][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
           "propertyNames": {
             "minLength": 0,
             "pattern": "^[a-z][a-z0-9-]{0,62}$",
@@ -91,8 +124,7 @@
         }
       },
       "required": [
-        "trigger",
-        "nodes"
+        "trigger"
       ],
       "type": "object"
     },
@@ -870,6 +902,11 @@
             "required": [
               "flows"
             ]
+          },
+          {
+            "required": [
+              "dags"
+            ]
           }
         ]
       },
@@ -915,6 +952,44 @@
         }
       },
       "required": [],
+      "type": "object"
+    },
+    "dags": {
+      "additionalProperties": {
+        "additionalProperties": {
+          "additionalProperties": false,
+          "properties": {
+            "needs": {
+              "items": {
+                "minLength": 0,
+                "pattern": "^[a-z][a-z0-9-]{0,62}$",
+                "type": "string"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "operation": {
+              "minLength": 0,
+              "pattern": "^[a-z][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "minProperties": 1,
+        "propertyNames": {
+          "minLength": 0,
+          "pattern": "^[a-z][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "type": "object"
+      },
+      "propertyNames": {
+        "minLength": 0,
+        "pattern": "^[a-z][a-z0-9-]{0,62}$",
+        "type": "string"
+      },
       "type": "object"
     },
     "execution": {

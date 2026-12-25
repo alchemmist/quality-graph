@@ -56,7 +56,7 @@ Use the matching [released toolchain](installation.md) with the runtime pinned a
 Identifiers use lowercase letters, digits and hyphens, start with a letter, and have at most 63
 characters. Operations and flows have independent namespaces. Each placement has a flow-local
 node ID and references an operation through `operation`, defaulting to its node ID. A placement
-accepts only `operation` and `needs`. It cannot override a
+accepts `operation`, `needs` and, for local extensions, `after-required`. It cannot override a
 command or execution profile. Aliases use the operation title followed by their local ID in
 parentheses so repeated operations remain distinguishable in the PR dashboard.
 
@@ -66,7 +66,7 @@ dependencies, duplicate IDs and cycles are errors. Dependencies cannot refer to 
 Operations cannot declare `needs` or `events`. A `diff-only: true` operation may only appear in a
 pull-request flow; membership never silently filters out a misplaced check.
 
-`dependencies` defaults to `graph` for PR flows and `none` for push flows. The main
+Without a shared DAG, `dependencies` defaults to `graph` for PR flows and `none` for push flows. The main
 flow runs exactly its explicitly selected checks, concurrently by default. Authors should include
 every applicable post-merge check and leave diff-only checks in the PR flow. `dependencies: graph`
 can opt a push flow into a DAG. Parallel execution still respects the provider's capacity limits.
@@ -184,3 +184,72 @@ item suffix, for example `Check chart (api)`.
 Only report paths substitute `{item}`, which is required when specifying a report file.
 `qg generate` emits the same manifest and jobs as the equivalent explicit operations;
 review and commit those files as usual. No runtime matrix or discovery step is involved.
+
+## Reuse PR checks before a main release (v0.2.19+)
+
+Define placements once in `dags`. Each event runs fresh jobs against its own checkout. Replace
+`QG_RELEASE_SHA` with the full commit SHA of the installed release.
+
+```yaml
+version: 0
+provider:
+  name: github
+  configuration:
+    runtime:
+      action: alchemmist/quality-graph@QG_RELEASE_SHA
+profiles:
+  default:
+    setup:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: "0"
+          persist-credentials: "false"
+operations:
+  lint: {run: make lint}
+  test: {run: make test}
+  audit: {run: make audit, policy: {blocking: false}}
+  coverage-diff:
+    diff-only: true
+    env: {BASE_SHA: "${{ github.event.pull_request.base.sha }}"}
+    run: make coverage-diff
+  coverage-full:
+    env: {BASE_SHA: "${{ github.event.before }}"}
+    run: make coverage-full
+  accept: {run: make release-acceptance}
+  image: {run: make image}
+  publish: {run: make publish}
+  promote: {run: make promote}
+dags:
+  quality:
+    lint: {}
+    test: {needs: [lint]}
+    coverage: {operation: coverage-diff, needs: [test]}
+    audit: {}
+flows:
+  review:
+    trigger: pull-request
+    presentation: github-pr
+    dag: quality
+  main:
+    trigger: {push: {branches: [main]}}
+    dag: quality
+    overrides: {coverage: coverage-full}
+    nodes:
+      accept: {after-required: true}
+      image: {needs: [accept]}
+      publish: {needs: [image]}
+      promote: {needs: [publish]}
+```
+
+`overrides` maps shared node IDs to replacement operations without changing edges. A shared DAG
+always uses `dependencies: graph`. Local `nodes` extend it and must use distinct IDs.
+`after-required: true` adds every shared placement whose effective operation has
+`policy.blocking: true` (the default) to the local job's `needs`, alongside any explicit needs.
+At least one blocking check is required. Here `accept` needs `lint`, `test` and `coverage`.
+Adding an independent blocking check adds it to the gate automatically.
+
+GitHub's default job success condition prevents release if any required job fails, is cancelled
+or is skipped. `audit` runs but does not gate release. An optional job explicitly listed as a
+prerequisite still gates its dependents. The push workflow runs each placement once, without
+reading PR artifacts. Each job has a fresh workspace: arrange storage and credentials for the
+image in your release commands.

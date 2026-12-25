@@ -484,6 +484,11 @@ def graph_schema_value() -> dict[str, JsonValue]:
         "propertyNames": identifier,
         "additionalProperties": {"$ref": "#/$defs/operation"},
     }
+    properties["dags"] = {
+        "type": "object",
+        "propertyNames": identifier,
+        "additionalProperties": _placements_schema(identifier, gate=False),
+    }
     properties["flows"] = {
         "type": "object",
         "minProperties": 1,
@@ -493,7 +498,13 @@ def graph_schema_value() -> dict[str, JsonValue]:
     schema["oneOf"] = [
         {
             "required": ["nodes"],
-            "not": {"anyOf": [{"required": ["operations"]}, {"required": ["flows"]}]},
+            "not": {
+                "anyOf": [
+                    {"required": ["operations"]},
+                    {"required": ["flows"]},
+                    {"required": ["dags"]},
+                ]
+            },
         },
         {
             "required": ["operations", "flows"],
@@ -516,28 +527,39 @@ def _flow_schema(identifier: dict[str, JsonValue]) -> dict[str, JsonValue]:
             ),
         ]
     }
-    placement = _object_schema(
-        {
-            "operation": identifier,
-            "needs": {"type": "array", "items": identifier, "uniqueItems": True},
-        },
-        (),
-    )
-    return _object_schema(
+    flow = _object_schema(
         {
             "trigger": trigger,
             "dependencies": _string_schema(enum=("graph", "none")),
             "presentation": identifier,
             "concurrency": identifier,
-            "nodes": {
+            "dag": identifier,
+            "overrides": {
                 "type": "object",
-                "minProperties": 1,
                 "propertyNames": identifier,
-                "additionalProperties": placement,
+                "additionalProperties": identifier,
             },
+            "nodes": _placements_schema(identifier, gate=True),
         },
-        ("trigger", "nodes"),
+        ("trigger",),
     )
+    flow["anyOf"] = [{"required": ["nodes"]}, {"required": ["dag"]}]
+    return flow
+
+
+def _placements_schema(identifier: dict[str, JsonValue], *, gate: bool) -> dict[str, JsonValue]:
+    fields: dict[str, JsonValue] = {
+        "operation": identifier,
+        "needs": {"type": "array", "items": identifier, "uniqueItems": True},
+    }
+    if gate:
+        fields["after-required"] = {"type": "boolean"}
+    return {
+        "type": "object",
+        "minProperties": 1,
+        "propertyNames": identifier,
+        "additionalProperties": _object_schema(fields, ()),
+    }
 
 
 def graph_schema_json() -> str:
