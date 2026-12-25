@@ -542,3 +542,14 @@ def test_approval_evidence_names_are_reserved_in_setup() -> None:
     names = [step.get("name") for step in workflow["jobs"]["lint"]["steps"]]
     assert names.count("Collect Lint result") == 1
     assert "User step: Collect Lint result" in names
+
+
+def test_manifest_binds_event_selection_without_execution_overrides() -> None:
+    source = GRAPH.replace("title: Lint", "title: Lint\n    events: [pull-request]")
+    files = {item.path: item.content for item in compile_graph(Graph.from_yaml(source)).files}
+    manifest = json.loads(files[GRAPH_MANIFEST])
+    assert {node["id"]: node["events"] for node in manifest["nodes"]} == {
+        "format": ["pull-request", "push"],
+        "lint": ["pull-request"],
+    }
+    assert manifest["execution"]["push"] == {"dependencies": "graph"}

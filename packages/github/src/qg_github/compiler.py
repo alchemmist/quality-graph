@@ -384,22 +384,15 @@ def _compile_flows(graph: Graph, configuration: _GitHubConfiguration) -> Generat
     profiles = graph.expanded_profiles(CAPABILITIES.profile_defaults)
     manifest.pop("nodes")
     manifest["manifestVersion"] = 1
-    manifest["operations"] = {
-        operation.id: {
-            **_node_value(
-                operation.place(
-                    FlowNode(operation.id, operation.id),
-                    DependencyPolicy.GRAPH,
-                ),
-                profiles[operation.profile],
-            ),
-            "diffOnly": operation.diff_only,
-        }
-        for operation in graph.operations
-    }
-    manifest["flows"] = {flow.id: _flow_value(flow) for flow in graph.flows}
-    for contract in cast("dict[str, dict[str, JsonValue]]", manifest["operations"]).values():
+    operations: dict[str, JsonValue] = {}
+    for operation in graph.operations:
+        node = operation.place(FlowNode(operation.id, operation.id), DependencyPolicy.GRAPH)
+        contract = _node_value(node, profiles[operation.profile])
         contract.pop("needs")
+        contract["diffOnly"] = operation.diff_only
+        operations[operation.id] = contract
+    manifest["operations"] = operations
+    manifest["flows"] = {flow.id: _flow_value(flow) for flow in graph.flows}
     digest = hashlib.sha256(_canonical_json(manifest).encode()).hexdigest()
     manifest.update({"graphDigest": digest, "_generated": GENERATED_NOTICE})
     files: list[GeneratedFile] = []
@@ -461,37 +454,37 @@ def _manifest_value(
     configuration: _GitHubConfiguration,
 ) -> dict[str, JsonValue]:
     profiles = graph.expanded_profiles(CAPABILITIES.profile_defaults)
+    runtime: dict[str, JsonValue] = {"action": configuration.runtime_action}
+    declared = graph.provider.values["runtime"]
+    if isinstance(declared, dict) and "upload-artifact-action" in declared:
+        runtime["uploadArtifactAction"] = configuration.upload_artifact_action
+    include_events = bool(graph.execution) or any(node.events for node in graph.nodes)
+    nodes: list[JsonValue] = []
+    for node in graph.nodes:
+        contract = _node_value(node, profiles[node.profile])
+        if include_events:
+            contract["events"] = list(node.events or SUPPORTED_EVENTS)
+        nodes.append(contract)
     value: dict[str, JsonValue] = {
         "manifestVersion": 0,
         "graphVersion": graph.version,
         "provider": graph.provider.name,
         "resultSchemaVersion": 0,
-        "runtime": {"action": configuration.runtime_action},
+        "runtime": runtime,
         "profiles": {name: _profile_value(profile) for name, profile in profiles.items()},
-        "nodes": [_node_value(node, profiles[node.profile]) for node in graph.nodes],
+        "nodes": nodes,
         "labels": _labels_value(graph),
         "administration": {"roles": list(graph.administrator_roles)},
     }
     if "default-branch" in graph.provider.values:
         value["defaultBranch"] = configuration.default_branch
-    runtime = cast("dict[str, JsonValue]", graph.provider.values["runtime"])
-    if "upload-artifact-action" in runtime:
-        cast("dict[str, JsonValue]", value["runtime"])["uploadArtifactAction"] = (
-            configuration.upload_artifact_action
-        )
-    if graph.execution or any(node.events for node in graph.nodes):
+    if include_events:
         value["execution"] = {
             event: {
                 "dependencies": graph.execution.get(event, DependencyPolicy.GRAPH).value,
             }
             for event in SUPPORTED_EVENTS
         }
-        effective_events = {node.id: list(node.events or SUPPORTED_EVENTS) for node in graph.nodes}
-        for node_value in cast("list[dict[str, JsonValue]]", value["nodes"]):
-            node_value["events"] = cast(
-                "JsonValue",
-                effective_events[cast("str", node_value["id"])],
-            )
     return value
 
 
