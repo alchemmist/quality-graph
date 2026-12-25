@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
     from pathlib import Path
 
-    from quality_graph_core.graph import Graph
+    from quality_graph_core.graph import Graph, Node
 
 ARTIFACT_ATTEMPT_RE = re.compile(r"-(?P<attempt>[1-9][0-9]*)$")
 DASHBOARD_MARKER = "dashboard"
@@ -33,6 +33,7 @@ class DashboardRow:
     summary_url: str
     logs_url: str
     logs_label: str = "Logs"
+    routing: str = ""
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,31 @@ class DashboardNode:
 
     node_id: str
     title: str
+    routing: str = ""
+
+    @classmethod
+    def from_node(cls, node: Node) -> DashboardNode:
+        """Keep the job title intact for GitHub matching, separate from its routing."""
+        return cls(node.id, node.title, _routing(node))
+
+
+def _routing(node: Node) -> str:
+    """Describe declared routes using validated placement IDs, never condition inputs."""
+    labels = []
+    if node.condition is not None:
+        labels.append("Decision")
+    if node.join_active:
+        labels.append("Active join")
+    if node.needs and (labels or node.ports):
+        labels.append(
+            ", ".join(
+                f"`{source}` → `{str(node.ports[source]).lower()}`"
+                if source in node.ports
+                else f"`{source}`"
+                for source in node.needs
+            )
+        )
+    return " · ".join(labels)
 
 
 def load_results(directory: Path) -> dict[str, Result]:
@@ -127,6 +153,7 @@ def final_dashboard(
                 f"{run.url}#quality-graph-{node.id}",
                 (job_urls or {}).get(node.id, run.url),
                 "Logs" if node.id in (job_urls or {}) else "Workflow run",
+                _routing(node),
             )
         )
         if result is not None and (result.controls or result.notes):
@@ -168,6 +195,7 @@ def pending_dashboard(
             f"{run.url}#quality-graph-{node.id}",
             run.url,
             "Workflow run",
+            _routing(node),
         )
         for node in graph.nodes
     )
@@ -200,6 +228,7 @@ def live_dashboard(
             f"{run.url}#quality-graph-{node.node_id}",
             (job_urls or {}).get(node.node_id, run.url),
             "Logs" if node.node_id in (job_urls or {}) else "Workflow run",
+            node.routing,
         )
         for node in nodes
     )
@@ -247,6 +276,25 @@ def dashboard_metric(result: Result | None) -> str:
     )
 
 
+def _table_rows(rows: tuple[DashboardRow, ...]) -> list[str]:
+    routed = any(row.routing for row in rows)
+    headers = ["Check", "Status", "Metrics", "Details"]
+    if routed:
+        headers.insert(2, "Routing")
+    lines = ["| " + " | ".join(headers) + " |", "|" + " --- |" * len(headers)]
+    for row in rows:
+        title = _table(row.title)
+        if routed and row.title != row.node_id:
+            title += f"<br>`{row.node_id}`"
+        status = f"{_status_icon(row.status)} {row.status.value}"
+        details = f"[Summary]({row.summary_url}) · [{row.logs_label}]({row.logs_url})"
+        cells = [title, status, row.metric, details]
+        if routed:
+            cells.insert(2, row.routing or "—")
+        lines.append("| " + " | ".join(cells) + " |")
+    return lines
+
+
 def _render(model: DashboardModel) -> str:
     lines = [
         label_state_marker(model.managed_labels),
@@ -254,14 +302,8 @@ def _render(model: DashboardModel) -> str:
         "",
         model.message,
         "",
-        "| Check | Status | Metrics | Details |",
-        "| --- | --- | --- | --- |",
+        *_table_rows(model.rows),
     ]
-    lines.extend(
-        f"| {_table(row.title)} | {_status_icon(row.status)} {row.status.value} | "
-        f"{row.metric} | [Summary]({row.summary_url}) · [{row.logs_label}]({row.logs_url}) |"
-        for row in model.rows
-    )
     if model.control_groups:
         lines.extend(("", "<details><summary>For repository administrators</summary>", ""))
         for group in model.control_groups:
