@@ -245,3 +245,14 @@ def test_changed_uses_merge_base_for_pr_but_exact_range_for_push(
         )
         == expected
     )
+
+
+def test_oversized_active_join_is_rejected_before_workflow_generation() -> None:
+    source = yaml.safe_load(SOURCE)
+    nodes = source["dags"]["checks"]
+    parents = ["route-" + str(index).zfill(54) for index in range(60)]
+    for key in parents:
+        nodes[key] = {"type": "decision", "condition": {"branch": "main"}}
+    nodes["report"]["needs"] = [f"{key}.true" for key in parents]
+    with pytest.raises(ValueError, match="expression too long for report"):
+        compile_graph(Graph.from_yaml(yaml.safe_dump(source)))

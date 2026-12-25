@@ -12,6 +12,9 @@ if TYPE_CHECKING:
     from quality_graph_core.result import JsonValue
 
 
+MAX_EXPRESSION_LENGTH = 21_000
+
+
 class DecisionScript(str):
     """Mark generated multi-line code for literal YAML block formatting."""
 
@@ -46,7 +49,12 @@ def dependency_condition(node: Node) -> str:
         active.append(edge)
     operator = " ||\n   " if node.join_active else " &&\n   "
     guards.append(f"({operator.join(active)})")
-    return DecisionScript("${{\n  " + " &&\n  ".join(guards) + "\n}}")
+    expression = DecisionScript("${{\n  " + " &&\n  ".join(guards) + "\n}}")
+
+    if len(expression) > MAX_EXPRESSION_LENGTH:
+        message = f"GitHub dependency expression too long for {node.id}; split the join"
+        raise ValueError(message)
+    return expression
 
 
 _EVENT = """
