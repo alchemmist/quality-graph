@@ -5,8 +5,10 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 
+from qg_github.artifacts import ArtifactError, ArtifactExpectation
 from qg_github.commands import handle_command
-from qg_github.compiler import compile_graph
+from qg_github.compiler import EXECUTION_WORKFLOW, compile_graph
+from qg_github.declarations import read_pr_results
 from qg_github.github import GitHubError
 from qg_github.publication import publish_workflow_run
 from qg_github.reconciliation import reconcile_open_pulls
@@ -15,12 +17,12 @@ from quality_graph_core.result import FailureKind, JsonValue, Provenance, Result
 from tests.integration.test_artifacts_http import archive, metadata
 from tests.test_commands import direct_event
 from tests.test_publication import JOBS_PATH, RUNS_PATH, event
-from tests.test_reconciliation import HEAD, RUN, set_response, setup
+from tests.test_reconciliation import BASE, HEAD, RUN, set_response, setup
 
 if TYPE_CHECKING:
     from qg_github.github import MemoryGitHubPort
 
-SOURCE = """
+FLOW = """
 version: 0
 runtime: {action: 'owner/runtime@1111111111111111111111111111111111111111'}
 profiles: {default: {}}
@@ -36,6 +38,10 @@ flows:
     trigger: pull-request
     presentation: github-pr
     nodes:
+"""
+SOURCE = (
+    FLOW
+    + """
       finish: {needs: [merge]}
       merge: {needs: [quick, deep, short], join: active}
       both: {needs: [quick, deep]}
@@ -45,6 +51,16 @@ flows:
       nested: {type: decision, condition: {branch: dev}, needs: [route.true]}
       route: {type: decision, condition: {changed: ['src/**']}}
 """
+)
+ONE_SIDED = (
+    FLOW
+    + """
+      quick: {needs: [route.true]}
+      route: {type: decision, condition: {changed: ['src/**']}}
+"""
+)
+HEAD_DECLARATION = f"/contents/qg.yaml?ref={HEAD}"
+HEAD_WORKFLOW = f"/contents/.github%2Fworkflows%2Fquality-graph.yml?ref={HEAD}"
 ARTIFACTS = "/actions/runs/10/artifacts?per_page=100&page=1"
 
 
@@ -76,6 +92,28 @@ def _jobs(branch: str = "quick") -> dict[str, dict[str, JsonValue]]:
     return jobs
 
 
+def _file(source: str) -> dict[str, JsonValue]:
+    return {"content": base64.b64encode(source.encode()).decode()}
+
+
+def _set_head(port: MemoryGitHubPort, source: str) -> str:
+    compiled = compile_graph(Graph.from_yaml(source))
+    workflow = next(item.content for item in compiled.files if item.path == EXECUTION_WORKFLOW)
+    set_response(port, HEAD_DECLARATION, _file(source))
+    set_response(port, HEAD_WORKFLOW, _file(workflow))
+    return compiled.graph_digest
+
+
+def _inactive_port(source: str = ONE_SIDED) -> MemoryGitHubPort:
+    port = setup(source=ONE_SIDED)
+    _set_head(port, source)
+    jobs = _jobs()
+    jobs["quick"]["conclusion"] = "skipped"
+    set_response(port, JOBS_PATH, {"jobs": [jobs["route"], jobs["quick"]]})
+    set_response(port, ARTIFACTS, {"artifacts": []})
+    return port
+
+
 def _port(
     jobs: dict[str, dict[str, JsonValue]],
     artifacts: tuple[str, ...] = ("quick", "merge", "finish"),
@@ -86,7 +124,7 @@ def _port(
 ) -> MemoryGitHubPort:
     port = setup(source=SOURCE)
     set_response(port, JOBS_PATH, {"jobs": list(jobs.values())})
-    digest = compile_graph(Graph.from_yaml(source)).graph_digest
+    digest = _set_head(port, source)
     descriptors: list[JsonValue] = []
     for index, key in enumerate(artifacts, 1):
         status = quick_status if key == "quick" else ResultStatus.PASSED
@@ -128,15 +166,98 @@ def test_only_verified_inactive_paths_are_neutral(
     assert publish_workflow_run(port, event("completed")).status == ResultStatus.PASSED
     body = _body(port)
     assert f"Decisions: {decisions}. Inactive nodes: {inactive}." in body
-    assert "| Route | ✅ passed | Decision: " in body
-    assert "| Both | ⏭️ skipped | Inactive branch |" in body
-    assert "| Merge | ✅ passed |" in body
-    assert "| Finish | ✅ passed |" in body
+    outcome = "false" if branch == "quick" else "true"
+    assert f"| Route<br>`route` | ✅ passed | Decision | Decision: {outcome} |" in body
+    assert "| Both<br>`both` | ⏭️ skipped | — | Inactive branch |" in body
+    assert "| Merge<br>`merge` | ✅ passed | Active join · `quick`, `deep`, `short` |" in body
+    assert "| Finish<br>`finish` | ✅ passed |" in body
     assert "Authorized execution skip" not in body
     assert "Result ignored" not in body
     check = cast("dict[str, JsonValue]", port.requests[-1][2])
     assert check["conclusion"] == "success"
     assert f"Inactive nodes: {inactive}." in str(check["output"])
+
+
+def test_verified_inactive_path_needs_no_artifacts() -> None:
+    port = _inactive_port()
+    assert publish_workflow_run(port, event("completed")).status == ResultStatus.PASSED
+    assert "Decisions: route=false. Inactive nodes: quick." in _body(port)
+    assert port.downloaded == []
+
+
+def test_forged_decision_markers_cannot_skip_every_check() -> None:
+    port = _inactive_port()
+    workflow = compile_graph(Graph.from_yaml(ONE_SIDED)).files[0].content
+    forged = workflow.replace("decision = bool(", "decision = False and bool(")
+    set_response(port, HEAD_WORKFLOW, _file(forged))
+    assert publish_workflow_run(port, event("completed")).status == ResultStatus.FAILED
+    assert "workflow does not match the compiled PR declaration" in _body(port)
+    assert cast("dict[str, JsonValue]", port.requests[-1][2])["conclusion"] == "failure"
+
+
+def test_regenerated_changed_condition_cannot_skip_every_check() -> None:
+    port = _inactive_port(ONE_SIDED.replace("src/**", "docs/**"))
+    assert publish_workflow_run(port, event("completed")).status == ResultStatus.FAILED
+    assert "changes existing required checks" in _body(port)
+
+
+def test_matching_base_artifacts_cannot_hide_a_changed_condition() -> None:
+    port = _port(_jobs())
+    _set_head(port, SOURCE.replace("src/**", "docs/**"))
+    assert publish_workflow_run(port, event("completed")).status == ResultStatus.FAILED
+    assert "changes existing required checks" in _body(port)
+
+
+def test_migration_adding_a_decision_also_requires_the_compiled_workflow() -> None:
+    base = FLOW + "      quick: {}\n"
+    head = base + "      route: {type: decision, condition: {branch: dev}}\n"
+    port = _port(_jobs(), ("quick",), source=head)
+    set_response(port, f"/contents/qg.yaml?ref={BASE}", _file(base))
+    set_response(port, HEAD_WORKFLOW, _file("jobs: {}"))
+    assert publish_workflow_run(port, event("completed")).status == ResultStatus.FAILED
+    assert "workflow does not match the compiled PR declaration" in _body(port)
+
+
+def test_mutable_head_cannot_authorize_routing() -> None:
+    port = _inactive_port()
+    graph = Graph.from_yaml(ONE_SIDED)
+    expectation = ArtifactExpectation(
+        port.repository,
+        42,
+        "main",
+        10,
+        compile_graph(graph).graph_digest,
+        frozenset({"route", "quick"}),
+    )
+    with pytest.raises(ArtifactError, match="declaration could not be verified"):
+        read_pr_results(port, graph.for_flow("review"), expectation)
+    assert port.requests == []
+
+
+def test_workflow_must_match_exactly_even_with_valid_artifacts() -> None:
+    port = _port(_jobs())
+    workflow = compile_graph(Graph.from_yaml(SOURCE)).files[0].content
+    set_response(port, HEAD_WORKFLOW, _file(workflow + "\n"))
+    assert publish_workflow_run(port, event("completed")).status == ResultStatus.FAILED
+    assert "workflow does not match the compiled PR declaration" in _body(port)
+    assert port.downloaded == []
+
+
+@pytest.mark.parametrize(
+    ("path", "response"),
+    [
+        (HEAD_DECLARATION, None),
+        (HEAD_DECLARATION, _file("flows: [")),
+        (HEAD_WORKFLOW, None),
+        (HEAD_WORKFLOW, {"content": "!"}),
+        (HEAD_WORKFLOW, {"content": 10}),
+    ],
+)
+def test_unverifiable_head_cannot_authorize_inactive_jobs(path: str, response: JsonValue) -> None:
+    port = _inactive_port()
+    set_response(port, path, response)
+    assert publish_workflow_run(port, event("completed")).status == ResultStatus.FAILED
+    assert "could not be verified for routing" in _body(port)
 
 
 @pytest.mark.parametrize(
@@ -257,11 +378,6 @@ def test_head_declaration_cannot_redirect_existing_required_checks(change: str) 
     jobs = _jobs()
     jobs["extra"] = jobs["route"] | {"name": "Extra"}
     port = _port(jobs, source=source)
-    port.enqueue(
-        "GET",
-        f"/contents/qg.yaml?ref={HEAD}",
-        {"content": base64.b64encode(source.encode()).decode()},
-    )
     outcome = publish_workflow_run(port, event("completed"))
     if change == "addition":
         assert outcome.status == ResultStatus.PASSED
@@ -272,12 +388,15 @@ def test_head_declaration_cannot_redirect_existing_required_checks(change: str) 
 
 
 @pytest.mark.parametrize("reason", ["rate limited", "integration permission denied"])
-def test_job_metadata_is_required_for_routing(reason: str, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("endpoint", [HEAD_DECLARATION, HEAD_WORKFLOW, JOBS_PATH])
+def test_metadata_is_required_for_routing(
+    reason: str, endpoint: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     port = _port(_jobs())
     original = port.request
 
     def request(method: str, path: str, payload: JsonValue = None) -> JsonValue:
-        if path == JOBS_PATH:
+        if path == endpoint:
             raise GitHubError(method, path, 403, reason)
         return original(method, path, payload)
 
@@ -288,7 +407,10 @@ def test_job_metadata_is_required_for_routing(reason: str, monkeypatch: pytest.M
         assert all(method == "GET" for method, _, _ in port.requests)
     else:
         assert publish_workflow_run(port, event("completed")).status == ResultStatus.FAILED
-        assert "workflow job evidence for routing is unavailable" in _body(port)
+        if endpoint == JOBS_PATH:
+            assert "workflow job evidence for routing is unavailable" in _body(port)
+        else:
+            assert "could not be verified for routing" in _body(port)
 
 
 def test_malformed_job_list_fails_rather_than_assuming_no_inactive_branches() -> None:
