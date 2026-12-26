@@ -27,6 +27,7 @@ from qg_github.dashboard import (
 )
 from qg_github.decisions import path_plan
 from qg_github.declarations import read_pr_results
+from qg_github.description import ensure_dashboard_link
 from qg_github.github import GITHUB_PAGE_SIZE, GitHubError, GitHubPort
 from qg_github.labels import label_state_marker, parse_label_state, reconcile_labels
 from qg_github.presentation import pr_presentation_graph
@@ -202,6 +203,7 @@ def _write_publication(
         port, number, DASHBOARD_MARKER, render_dashboard(model), existing
     )
     _publish_check(port, model)
+    ensure_dashboard_link(port, number, comment.id)
     return PublicationOutcome(published=True, status=model.status, comment_id=comment.id)
 
 
@@ -333,7 +335,11 @@ def publish_workflow_jobs(
         model = _planned_dashboard(model, graph, selected, run)
     if not is_current():
         return True
-    write_managed_comment(port, number, DASHBOARD_MARKER, render_dashboard(model), existing)
+    comment = write_managed_comment(
+        port, number, DASHBOARD_MARKER, render_dashboard(model), existing
+    )
+    if existing is None:
+        ensure_dashboard_link(port, number, comment.id)
     return False
 
 

@@ -70,7 +70,7 @@ def test_successful_reconcile_then_duplicate_tick_is_read_only() -> None:
         port.downloads[f"/actions/artifacts/{identifier}/zip"] = archive
     port.enqueue("GET", "/actions/runs/10/artifacts?per_page=100&page=1", {"artifacts": artifacts})
     reconcile_open_pulls(port, "main")
-    check = port.requests[-1]
+    check = port.requests[-2]
     assert check[:2] == ("POST", "/check-runs")
     assert check[2]["conclusion"] == "success"
     assert check[2]["head_sha"] == HEAD
@@ -159,8 +159,8 @@ def test_reconcile_attempt_uses_verified_job_history() -> None:
             "GET", f"/actions/runs/10/attempts/{attempt}/jobs?per_page=100&page=1", {"jobs": []}
         )
     reconcile_open_pulls(port, "main")
-    assert port.requests[-1][2]["conclusion"] == "failure"
-    assert port.requests[-1][2]["external_id"] == "quality-graph:10:2"
+    assert port.requests[-2][2]["conclusion"] == "failure"
+    assert port.requests[-2][2]["external_id"] == "quality-graph:10:2"
 
 
 @pytest.mark.parametrize(

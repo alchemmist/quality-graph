@@ -121,6 +121,7 @@ def test_final_publisher_ignores_non_completed_events() -> None:
 
 def test_job_coordinator_merges_parallel_job_lifecycle_without_lost_updates() -> None:
     port = MemoryGitHubPort()
+    port.enqueue("GET", "/pulls/42", None)
     nodes = (DashboardNode("format", "Formatting"), DashboardNode("lint", "Lint"))
     port.enqueue(
         "GET",
@@ -321,6 +322,7 @@ def test_workflow_jobs_paginates_complete_job_list() -> None:
 
 def test_job_coordinator_ignores_non_graph_jobs() -> None:
     port = MemoryGitHubPort()
+    port.enqueue("GET", "/pulls/42", None)
     port.enqueue(
         "GET",
         JOBS_PATH,
