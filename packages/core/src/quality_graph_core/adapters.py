@@ -40,6 +40,10 @@ if TYPE_CHECKING:
         tag: str
         text: str | None
 
+        def __iter__(self) -> Iterator[XmlElement]:
+            """Iterate child elements."""
+            ...
+
         def iter(self, tag: str) -> Iterator[XmlElement]:
             """Iterate descendants with the requested tag."""
             ...
@@ -138,9 +142,10 @@ def _adapt_sarif(context: AdapterContext, report: bytes) -> Result:
     entries: dict[str, tuple[Finding, Annotation | None]] = {}
     for run_value in runs:
         run = JSON.object(run_value, "SARIF run")
+        rules = _sarif_rules(run)
         for result_value in JSON.array(run.get("results", []), "SARIF results"):
             identity = json.dumps({"tool": run.get("tool"), "result": result_value}, sort_keys=True)
-            entries[identity] = _sarif_finding(JSON.object(result_value, "SARIF result"))
+            entries[identity] = _sarif_finding(JSON.object(result_value, "SARIF result"), rules)
     counts = Counter(finding.id for finding, _ in entries.values())
     findings: list[Finding] = []
     annotations: list[Annotation] = []
@@ -174,6 +179,57 @@ def adapt_junit(context: AdapterContext, report: bytes) -> Result:
     return adapt_native(context, json.dumps(junit_report(report)).encode())
 
 
+def _junit_cases(root: XmlElement) -> list[tuple[XmlElement, str]]:
+    cases: list[tuple[XmlElement, str]] = []
+    stack = [(root, "", False)]
+    counts: dict[XmlElement, int] = {}
+    while stack:
+        element, scope, visited = stack.pop()
+        if element.tag == "testcase":
+            cases.append((element, scope))
+            counts[element] = int(
+                element.find("failure") is not None or element.find("error") is not None
+            )
+        elif visited:
+            counts[element] = sum(counts[child] for child in element)
+            if element.tag in {"testsuite", "testsuites"}:
+                _check_junit_totals(element, counts[element])
+        else:
+            stack.append((element, scope, True))
+            child_scope = scope
+            if element.tag == "testsuite" and (name := element.get("name")):
+                child_scope = hashlib.sha256(json.dumps([scope, name]).encode()).hexdigest()
+            stack.extend((child, child_scope, False) for child in reversed(list(element)))
+    return cases
+
+
+def _check_junit_totals(suite: XmlElement, observed: int) -> None:
+    try:
+        counts = [int(suite.get(key, "0")) for key in ("failures", "errors")]
+    except ValueError as error:
+        message = "Invalid JUnit failure or error count"
+        raise AdapterError(message) from error
+    if min(counts) < 0 or sum(counts) > observed:
+        message = "Incomplete JUnit report: missing failure or error details"
+        raise AdapterError(message)
+
+
+def _junit_ids(findings: list[Finding], scopes: list[str]) -> list[JsonValue]:
+    counts = Counter(item.id for item in findings)
+    occurrences: Counter[tuple[str, str]] = Counter()
+    values: list[JsonValue] = []
+    for item, scope in zip(findings, scopes, strict=True):
+        resolved = item
+        if counts[item.id] > 1:
+            key = (scope, item.id)
+            occurrences[key] += 1
+            identity = json.dumps([*key, occurrences[key]])
+            digest = hashlib.sha256(identity.encode()).hexdigest()
+            resolved = replace(item, id=f"junit-{digest[:24]}")
+        values.append(resolved.to_value())
+    return values
+
+
 def junit_report(report: bytes) -> dict[str, JsonValue]:
     """Normalize JUnit into provider-independent producer report data."""
     try:
@@ -184,11 +240,12 @@ def junit_report(report: bytes) -> dict[str, JsonValue]:
     if root.tag not in {"testsuite", "testsuites"}:
         message = "JUnit report root must be testsuite or testsuites"
         raise AdapterError(message)
-    cases = tuple(root.iter("testcase"))
+    cases = _junit_cases(cast("XmlElement", root))
+    scopes: list[str] = []
     findings: list[Finding] = []
     diagnostics: list[JsonValue] = []
     failures = 0
-    for case in cases:
+    for case, scope in cases:
         failure = case.find("failure")
         if failure is None:
             failure = case.find("error")
@@ -196,7 +253,8 @@ def junit_report(report: bytes) -> dict[str, JsonValue]:
             continue
         failures += 1
         if len(findings) < MAX_JUNIT_FINDINGS:
-            findings.append(_junit_finding(cast("XmlElement", case), cast("XmlElement", failure)))
+            scopes.append(scope)
+            findings.append(_junit_finding(case, failure))
         if len(diagnostics) < MAX_JUNIT_DIAGNOSTICS:
             diagnostics.append(
                 Diagnostic(
@@ -205,7 +263,7 @@ def junit_report(report: bytes) -> dict[str, JsonValue]:
                     (failure.text or failure.get("message") or "Test failed")[:20_000],
                 ).to_value()
             )
-    skipped = sum(case.find("skipped") is not None for case in cases)
+    skipped = sum(case.find("skipped") is not None for case, _ in cases)
     value: dict[str, JsonValue] = {
         "reportVersion": 0,
         "status": "failed" if findings else "passed",
@@ -215,7 +273,7 @@ def junit_report(report: bytes) -> dict[str, JsonValue]:
             Metric("Failures", str(failures)).to_value(),
             Metric("Skipped", str(skipped)).to_value(),
         ],
-        "findings": [finding.to_value() for finding in findings],
+        "findings": _junit_ids(findings, scopes),
         "diagnostics": diagnostics,
         "notes": [f"{failures - MAX_JUNIT_DIAGNOSTICS} additional test traces omitted."]
         if failures > MAX_JUNIT_DIAGNOSTICS
@@ -322,10 +380,28 @@ def _decode_json(value: bytes, context: str) -> JsonValue:
         raise AdapterError(message) from error
 
 
-def _sarif_finding(data: dict[str, JsonValue]) -> tuple[Finding, Annotation | None]:
+def _sarif_rules(run: dict[str, JsonValue]) -> dict[str | int, str]:
+    tool = JSON.object(run.get("tool", {}), "SARIF tool")
+    driver = JSON.object(tool.get("driver", {}), "SARIF driver")
+    levels: dict[str | int, str] = {}
+    for index, value in enumerate(JSON.array(driver.get("rules", []), "SARIF rules")):
+        rule = JSON.object(value, "SARIF rule")
+        config = JSON.object(rule.get("defaultConfiguration", {}), "SARIF configuration")
+        level = JSON.string(config.get("level", "warning"), "SARIF default level")
+        levels[index] = levels[JSON.string(rule.get("id"), "SARIF rule id")] = level
+    return levels
+
+
+def _sarif_finding(
+    data: dict[str, JsonValue], rules: dict[str | int, str]
+) -> tuple[Finding, Annotation | None]:
     rule_id = JSON.optional_string(data.get("ruleId"), "SARIF rule id")
     message = _sarif_message(JSON.object(data.get("message"), "SARIF message"))
-    severity = _sarif_severity(JSON.optional_string(data.get("level"), "SARIF level"))
+    index = JSON.integer(data.get("ruleIndex", -1), "SARIF rule index")
+    default = rules.get(index, rules.get(rule_id or "", "warning"))
+    if data.get("kind", "fail") != "fail":
+        default = "none"
+    severity = _sarif_severity(JSON.string(data.get("level", default), "SARIF level"))
     location = _sarif_location(data.get("locations"))
     partial = JSON.optional_object(data.get("partialFingerprints"), "SARIF partial fingerprints")
     fingerprint = _sarif_fingerprint(rule_id, message, location, partial)

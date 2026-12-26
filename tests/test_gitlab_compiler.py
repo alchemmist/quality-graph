@@ -406,3 +406,23 @@ def test_gitlab_mr_rule_preserves_non_ascii_default_branch() -> None:
         '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "d\u00e9veloppement"' in rule for rule in rules
     )
     assert all("\\u00e9" not in rule for rule in rules)
+
+
+def test_gitlab_rejects_conditional_flows_instead_of_running_both_paths() -> None:
+    source = yaml.safe_load(starter("main"))
+    source.pop("nodes")
+    source.pop("execution", None)
+    source["operations"] = {"lint": {"run": "make lint"}, "test": {"run": "make test"}}
+    source["flows"] = {
+        "review": {
+            "trigger": "pull-request",
+            "nodes": {
+                "route": {"type": "decision", "condition": {"branch": "main"}},
+                "lint": {"needs": ["route.true"]},
+                "test": {"needs": ["route.false"]},
+            },
+        }
+    }
+    graph = Graph.from_yaml(yaml.safe_dump(source))
+    with pytest.raises(ValueError, match="GitLab does not support decision nodes"):
+        compile_graph(graph)
