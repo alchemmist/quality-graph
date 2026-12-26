@@ -553,7 +553,7 @@ def test_real_git_patch_tracks_spaces_hunk_headers_and_non_utf8(
     base = git("rev-parse", "HEAD")
     Path("with space.py").write_text("x = 1\n")
     Path("plus.py").write_text("++ x\ny = 2\n")
-    Path("notes.txt").write_bytes(b"caf\xe9\n")
+    Path("notes.txt").write_bytes(b"note: \xe9\n")
     git("add", ".")
     git("commit", "-qm", "changes")
     assert {item.path: item.added_lines for item in diff.changed_files(base, (".py",))} == {
