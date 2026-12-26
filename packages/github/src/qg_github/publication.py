@@ -483,21 +483,25 @@ def _pull_request(port: GitHubPort, number: int) -> PullRequestState:
 
 
 def _is_latest_run(port: GitHubPort, event: WorkflowRunEvent, number: int) -> bool:
-    path = (
-        "/actions/workflows/quality-graph.yml/runs?event=pull_request"
-        f"&per_page={GITHUB_PAGE_SIZE}&page=1"
-    )
-    response = JSON.object(port.request("GET", path), "workflow runs")
-    runs = JSON.array(response.get("workflow_runs", []), "workflow runs")
-    matching_runs = [
-        (run_id, JSON.integer(run.get("run_attempt", 1), "workflow run attempt"))
-        for value in runs
-        for run in (JSON.object(value, "workflow run"),)
-        if _run_has_pull(run, number)
-        for run_id in (JSON.optional_integer(run.get("id"), "workflow run id"),)
-        if run_id is not None
-    ]
-    return not matching_runs or (event.id, event.attempt) >= max(matching_runs)
+    path = "/actions/workflows/quality-graph.yml/runs?event=pull_request"
+    for page in range(1, 11):
+        response = JSON.object(
+            port.request("GET", f"{path}&per_page={GITHUB_PAGE_SIZE}&page={page}"), "workflow runs"
+        )
+        runs = JSON.array(response.get("workflow_runs", []), "workflow runs")
+        matching = [
+            (run_id, JSON.integer(run.get("run_attempt", 1), "workflow run attempt"))
+            for value in runs
+            for run in (JSON.object(value, "workflow run"),)
+            if _run_has_pull(run, number)
+            if (run_id := JSON.optional_integer(run.get("id"), "workflow run id")) is not None
+        ]
+        if matching:
+            return (event.id, event.attempt) >= max(matching)
+        if len(runs) < GITHUB_PAGE_SIZE:
+            total = JSON.optional_integer(response.get("total_count"), "workflow run count")
+            return total is None or total <= (page - 1) * GITHUB_PAGE_SIZE + len(runs)
+    return False
 
 
 def _run_has_pull(run: Mapping[str, JsonValue], number: int) -> bool:

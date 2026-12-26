@@ -49,6 +49,11 @@ git add qg.yaml .github/workflows .quality-graph/manifest.json .prettierignore
 `qg validate` recomputes output in memory and fails for an invalid declaration, a missing
 generated file, or stale generated content. It never changes the repository.
 
+Generation checks the ownership markers of existing GitHub workflows and the manifest before
+writing any files. If a path contains handwritten content or the marker is missing, move the
+file aside, regenerate, and compare the two versions before discarding anything. Validation
+also checks existing managed blocks in `.prettierignore` without requiring that file.
+
 The generated files are:
 
 - `.github/workflows/quality-graph.yml`: untrusted native graph execution;
