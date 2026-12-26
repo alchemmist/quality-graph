@@ -49,9 +49,16 @@ def test_full_workflow_and_manifest_share_the_concrete_plan() -> None:
     ):
         rendered = yaml.safe_load(files[filename])["jobs"]
         nodes = manifest["flows"][flow]["nodes"]
-        assert {n["id"]: n["needs"] for n in nodes} == {
-            key: job.get("needs", []) for key, job in rendered.items()
-        }
+        logical = {n["id"]: n["needs"] for n in nodes}
+        physical = {key: job.get("needs", []) for key, job in rendered.items()}
+        if flow == "review":
+            assert (len(logical), len(physical)) == (11, 8)
+            assert logical["bundle"] == ["browser", "ui"]
+            assert physical["build"] == ["qg_paths", "browser", "suite"]
+            assert physical["unit"] == ["qg_paths", "suite"]
+            assert physical["coverage"] == logical["coverage"]
+        else:
+            assert logical == physical
         assert next(n for n in nodes if n["id"] == "coverage")["operation"] == operation
         steps = rendered["coverage"]["steps"]
         inputs = next(s["with"] for s in steps if s.get("id") == "quality-result")
@@ -59,9 +66,9 @@ def test_full_workflow_and_manifest_share_the_concrete_plan() -> None:
         assert inputs["flow-id"] == flow
         assert inputs["graph-digest"] == compiled.graph_digest
         assert steps[-1]["run"] == 'exit "${EXIT_CODE:-2}"'
-    join = yaml.safe_load(files["quality-graph.yml"])["jobs"]["bundle"]["if"]
+    join = yaml.safe_load(files["quality-graph.yml"])["jobs"]["build"]["if"]
     assert "!cancelled() && !failure()" in join
-    assert "needs.ui.outputs.decision == 'false'" in join
+    assert "needs.qg_paths.outputs.ui == 'false'" in join
 
 
 @pytest.mark.parametrize(

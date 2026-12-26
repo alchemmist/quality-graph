@@ -191,12 +191,17 @@ def commits(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str, str]:
     git("config", "user.email", "test@example.com")
     git("config", "commit.gpgsign", "false")
     git("config", "uploadpack.allowFilter", "true")
-    git("commit", "--allow-empty", "-m", "root")
+    (repo / "deleted").touch()
+    (repo / "old.py").write_text("renamed")
+    git("add", ".")
+    git("commit", "-m", "root")
     (repo / "base-only").touch()
     git("add", ".")
     git("commit", "-m", "base")
     base = git("rev-parse", "HEAD").decode().strip()
     git("checkout", "-b", "topic", "HEAD^")
+    (repo / "deleted").unlink()
+    (repo / "old.py").rename(repo / "new.py")
     (repo / "src/sub").mkdir(parents=True)
     (repo / "src/sub/code.py").touch()
     git("add", ".")
@@ -267,3 +272,76 @@ def test_oversized_active_join_is_rejected_before_workflow_generation() -> None:
     nodes["report"]["needs"] = [f"{key}.true" for key in parents]
     with pytest.raises(ValueError, match="expression too long for report"):
         compile_graph(Graph.from_yaml(yaml.safe_dump(source)))
+
+
+def test_batch_matches_individual_git_pathspecs(
+    tmp_path: Path, commits: tuple[str, str, str]
+) -> None:
+    server, base, head = commits
+    payload = tmp_path / "event.json"
+    payload.write_text(
+        json.dumps({"number": 42, "pull_request": {"base": {"sha": base}, "head": {"sha": head}}})
+    )
+    environment = {
+        "GITHUB_SERVER_URL": server,
+        "GITHUB_REPOSITORY": "repo",
+        "GITHUB_EVENT_PATH": str(payload),
+    }
+    source = yaml.safe_load(SOURCE)
+    nodes = source["dags"]["checks"]
+    patterns = ["deleted", "old.py", "new.py", "src/*.py", "src/**/code.py", "base-only"]
+    expected = {}
+    for index, pattern in enumerate(patterns):
+        key = f"match-{index}"
+        nodes[key] = {"type": "decision", "condition": {"changed": [pattern]}}
+        work = tmp_path / key
+        work.mkdir()
+        individual = _evaluate(work, f"changed: ['{pattern}']", "pull_request", **environment)
+        expected[key] = individual.strip().removeprefix("decision=")
+    assert list(expected.values()) == ["true", "true", "true", "false", "true", "false"]
+    jobs = yaml.safe_load(
+        compile_graph(Graph.from_yaml(yaml.safe_dump(source, sort_keys=False))).files[0].content
+    )["jobs"]
+    planner = jobs["qg_paths"]
+    assert planner["permissions"] == {"contents": "read"}
+    assert planner["runs-on"] == "ubuntu-latest"
+    assert planner["outputs"].keys() == expected.keys()
+    step = planner["steps"][0]
+    output = tmp_path / "results"
+    trace = tmp_path / "trace"
+    env = {
+        **os.environ,
+        **environment,
+        **step["env"],
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GIT_TRACE": str(trace),
+    }
+    command = [sys.executable, "-I", "-c", step["run"]]
+    work = tmp_path / "batch"
+    work.mkdir()
+    anyio.run(partial(anyio.run_process, env=env, cwd=work), command)
+    assert dict(line.split("=") for line in output.read_text().splitlines()) == expected
+    assert trace.read_text().count("built-in: git fetch ") == 1
+    assert trace.read_text().count("built-in: git merge-base ") == 1
+    output.unlink()
+    env["GITHUB_REPOSITORY"] = "missing"
+    result = anyio.run(partial(anyio.run_process, env=env, cwd=work, check=False), command)
+    assert result.returncode
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    "outputs", [{}, {"route": "true", "nested": "0"}, {"route": "false", "nested": "true"}]
+)
+def test_planner_validates_every_output(outputs: dict[str, str]) -> None:
+    source = SOURCE.replace("branch: main", "changed: ['src/**']").replace(
+        "event: pull_request", "changed: ['tests/**']"
+    )
+    jobs = yaml.safe_load(compile_graph(Graph.from_yaml(source)).files[0].content)["jobs"]
+    step = jobs["qg_paths"]["steps"][1]
+    env = {**os.environ, **step["env"], "OUTPUTS": json.dumps(outputs)}
+    result = anyio.run(
+        partial(anyio.run_process, env=env, check=False), [sys.executable, "-I", "-c", step["run"]]
+    )
+    assert (result.returncode == 0) == (outputs.get("nested") == "true")

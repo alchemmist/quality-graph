@@ -43,6 +43,7 @@ def verify_routing(
     for key in graph.node_order():
         node = nodes[key]
         job = jobs[key]
+        planned = _decision(key, job) if job.get("planned") else None
         if not failed_ancestry.isdisjoint(node.needs):
             failed_ancestry.add(key)
         incoming = (
@@ -56,7 +57,7 @@ def verify_routing(
         )
         active = any(incoming) if node.join_active else all(incoming)
         if not active or key in failed_ancestry:
-            if job.get("conclusion") != "skipped" or key in results:
+            if (planned is None and job.get("conclusion") != "skipped") or key in results:
                 reason = "upstream failure" if active else "inactive branch"
                 message = f"execution contradicts {reason} for node {key}"
                 raise ArtifactError(message)
@@ -65,7 +66,7 @@ def verify_routing(
             if key in results:
                 message = f"unexpected result artifact for decision {key}"
                 raise ArtifactError(message)
-            decisions[key] = _decision(key, job)
+            decisions[key] = planned if planned is not None else _decision(key, job)
         else:
             _verify_active_job(key, job, results.get(key))
             if job.get("conclusion") in ("failure", "cancelled", "timed_out"):
@@ -75,7 +76,8 @@ def verify_routing(
 
 def _decision(key: str, job: Mapping[str, JsonValue]) -> bool:
     steps = job.get("steps")
-    markers = {"Decision: true": True, "Decision: false": False}
+    prefix = f"Decision {key}" if job.get("planned") else "Decision"
+    markers = {f"{prefix}: true": True, f"{prefix}: false": False}
     if job.get("conclusion") == "success" and isinstance(steps, list):
         outcomes = [
             markers[name]

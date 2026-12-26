@@ -13,7 +13,13 @@ from typing import TYPE_CHECKING, cast, override
 
 import yaml
 
-from qg_github.decisions import DecisionScript, decision_job, dependency_condition, routing_contract
+from qg_github.decisions import (
+    DecisionScript,
+    decision_job,
+    dependency_condition,
+    path_plan,
+    routing_contract,
+)
 from quality_graph_core.graph import (
     DependencyPolicy,
     Flow,
@@ -615,13 +621,20 @@ def _execution_workflow(
     context = _ExecutionContext(configuration, digest, projection.event == "pull-request", flow)
     routed = any(node.condition is not None or node.join_active for node in projection.nodes)
     jobs: dict[str, JsonValue] = {}
+    plan = path_plan(projection.nodes) if context.pull_request else None
+    if plan:
+        jobs[plan.id] = plan.job()
     for node in projection.nodes:
+        if plan and node.id in plan.nodes:
+            continue
         job = (
             decision_job(node.title, node.condition)
             if node.condition is not None
             else _execution_job(node, profiles[node.profile], context)
         )
-        if node.needs and routed:
+        if plan and not plan.nodes.keys().isdisjoint(node.needs):
+            plan.route(node, job)
+        elif node.needs and routed:
             job["needs"] = list(node.needs)
             job["if"] = dependency_condition(node)
         jobs[node.id] = job
