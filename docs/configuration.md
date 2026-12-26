@@ -50,8 +50,7 @@ workflows. The publisher workflow does not execute the upload action.
 ## Flow selection
 
 `flows.<id>.selection` controls routing, not what a command measures. Omitting it keeps
-existing behavior. Explicit `selection` requires a compiler newer than v0.2.20 that
-supports this field.
+existing behavior. Explicit `selection` requires v0.2.21 or later.
 
 - `selective` (default): evaluate decisions and follow their selected ports at runtime.
 - `full`: require `dag` and graph dependencies. Compile out `changed` decisions and
