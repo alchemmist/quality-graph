@@ -517,9 +517,24 @@ def test_scheduled_publication_only_replaces_base_publisher(source: str) -> None
                 assert workflow.content == Path(workflow.path).read_text(), str(workflow.path)
 
 
+def test_hybrid_coalesces_all_reconciliation_triggers() -> None:
+    source = GRAPH.replace("    runtime:\n", "    runtime:\n      publication: hybrid\n")
+    files = compile_graph(Graph.from_yaml(source)).files
+    workflow = yaml.safe_load(next(f.content for f in files if f.path == PUBLICATION_WORKFLOW))
+    triggers = workflow["on"]
+    assert triggers["workflow_run"] == {"workflows": ["Quality Graph"], "types": ["completed"]}
+    assert triggers["schedule"] == [{"cron": "3-58/5 * * * *"}]
+    assert "workflow_dispatch" in triggers
+    job = workflow["jobs"]["publish"]
+    assert "github.event.workflow_run.event == 'pull_request'" in job["if"]
+    assert "github.event.repository.default_branch" in job["if"]
+    assert job["concurrency"] == {"group": "quality-graph-reconcile", "cancel-in-progress": False}
+    assert job["steps"][0]["with"] == {"operation": "reconcile"}
+
+
 def test_invalid_publication_mode_rejected() -> None:
     with pytest.raises(
-        ValueError, match="GitHub runtime publication must be workflow-run or scheduled"
+        ValueError, match="GitHub runtime publication must be workflow-run, scheduled or hybrid"
     ):
         compile_graph(
             Graph.from_yaml(
