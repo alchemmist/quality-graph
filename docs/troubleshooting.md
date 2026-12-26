@@ -17,6 +17,23 @@ uv tool install quality-graph-cli==QG_RELEASE_VERSION --with quality-graph-githu
 
 Do not install mismatched versions.
 
+## Full selection rejects a route
+
+- **Unknown field `selection`:** v0.2.20 and earlier cannot parse it. Check the compiler
+  used by CI as well as your local installation. Removing the field restores selective
+  routing, not full verification.
+- **`.false` is not a bypass:** find the consumer named in the error. A bypass must join
+  the same selector's true path with `join: active`. If the two ports produce different
+  versions of an artifact, use one logical check and choose its operation with `overrides`.
+- **Cannot remove non-change decision:** keep event or branch restrictions intact. Move
+  the restricted work to a separate flow with an appropriate trigger rather than deleting
+  the guard to make compilation succeed.
+- **Diff-only operation must remain PR-only:** override the shared placement ID with a
+  push-compatible operation. Selecting every check does not change its inputs.
+
+Compare the [browser bypass example](flows.md#one-dag-for-selective-review-and-full-verification)
+with the `needs` entries in `.quality-graph/manifest.json`.
+
 ## Generated file is missing or stale
 
 `qg validate` never writes files. Regenerate, review, and commit the result:

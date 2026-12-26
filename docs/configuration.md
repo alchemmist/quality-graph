@@ -17,6 +17,10 @@ schema is [`schemas/graph-v0.schema.json`](https://github.com/alchemmist/quality
 - `execution`: optional dependency policies keyed by provider-recognized execution event.
 - `profiles`: reusable execution environments; `default` is required.
 - `nodes`: ordered graph operations keyed by stable node ID.
+- `operations`: reusable commands or actions for explicit flows.
+- `dags`: named sets of placements and dependencies shared across flows.
+- `flows`: event-specific plans. Use `operations` and `flows` instead of top-level
+  `nodes` and `execution` when sharing a DAG.
 - `labels`: optional aggregate label management.
 - `administration.roles`: `admin`, `maintain`, or `write`; default is `admin`.
 
@@ -42,6 +46,22 @@ provider:
 
 Changing `runtime.upload-artifact-action` changes the graph digest and regenerates both execution
 workflows. The publisher workflow does not execute the upload action.
+
+## Flow selection
+
+`flows.<id>.selection` controls routing, not what a command measures. Omitting it keeps
+existing behavior. Explicit `selection` requires a compiler newer than v0.2.20 that
+supports this field.
+
+- `selective` (default): evaluate decisions and follow their selected ports at runtime.
+- `full`: require `dag` and graph dependencies. Compile out `changed` decisions and
+  require all selected producers at joins. This applies to shared and flow-local nodes.
+  A `branch` or `event` decision is an error, not an unconditional pass.
+
+Use `overrides` to map a shared check ID to a different operation. Use `nodes` for
+flow-local additions such as an `after-required` gate. Neither changes the shared DAG.
+See the [complete two-flow example](flows.md#one-dag-for-selective-review-and-full-verification)
+and [migration checklist](migration.md#replace-duplicate-pr-and-main-dags).
 
 ## GitHub command queue
 
