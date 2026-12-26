@@ -159,10 +159,22 @@ def _body(port: MemoryGitHubPort) -> str:
         ("deep", "route=true, nested=true", "both, quick, short"),
     ],
 )
+@pytest.mark.parametrize("batch", [False, True])
 def test_only_verified_inactive_paths_are_neutral(
-    branch: str, decisions: str, inactive: str
+    branch: str, decisions: str, inactive: str, *, batch: bool
 ) -> None:
-    port = _port(_jobs(branch), (branch, "merge", "finish"))
+    source = SOURCE
+    jobs = _jobs(branch)
+    if batch:
+        source = SOURCE.replace("branch: dev", "changed: ['tests/**']")
+        del jobs["nested"]
+        jobs["route"]["name"] = "Quality Graph: changed paths"
+        jobs["route"]["steps"] = [
+            {"name": f"Decision route: {str(branch != 'quick').lower()}", "conclusion": "success"},
+            {"name": f"Decision nested: {str(branch != 'short').lower()}", "conclusion": "success"},
+        ]
+    port = _port(jobs, (branch, "merge", "finish"), source=source)
+    set_response(port, f"/contents/qg.yaml?ref={BASE}", _file(source))
     assert publish_workflow_run(port, event("completed")).status == ResultStatus.PASSED
     body = _body(port)
     assert f"Decisions: {decisions}. Inactive nodes: {inactive}." in body

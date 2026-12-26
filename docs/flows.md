@@ -155,13 +155,22 @@ review:
 ```
 
 - **Only docs or tests changed:** `source.false` selects `format`, then `test` runs.
-  The nested decision never runs, so neither of its ports is selected.
+  The nested decision is inactive, so neither of its ports is selected.
 - **Source changed without tests:** `tests.false` selects `lint`, then `test` runs.
 - **Source and tests changed:** `tests.true` leads directly to `test`.
 
 `changed` matches any listed repository-relative Git glob. Pull requests compare the
 merge base with the PR head. Pushes compare the previous and new commits; a new
-branch compares against an empty tree. Deletions count as changes.
+branch compares against an empty tree. Deletions count as changes. Renames match both
+old and new paths.
+
+For two or more `changed` decisions, the PR workflow uses one read-only planner job.
+It fetches the revisions and computes the merge base once, without checking out PR code.
+Each predicate uses a local Git diff with `:(top,glob)` pathspecs. The planner can match
+paths for an inactive decision: that does **not** select either port. Checks still wait
+for their original prerequisites. The manifest and dashboard retain the logical DAG.
+For example, the shared DAG below has seven PR checks and four path decisions: the
+workflow declares eight jobs instead of eleven. Full push selection needs no planner.
 
 Run `qg generate` and `qg validate`, then commit the declaration and generated
 workflows together. In the PR dashboard, follow the labeled edges from each decision.
