@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, cast, override
 
 import yaml
 
+from qg_github.decisions import DecisionScript, decision_job, dependency_condition, routing_contract
 from quality_graph_core.graph import (
     DependencyPolicy,
     Flow,
@@ -108,6 +109,11 @@ class WorkflowDumper(yaml.SafeDumper):
     def increase_indent(self, flow: bool = False, indentless: bool = False) -> None:
         del indentless
         super().increase_indent(flow, indentless=False)
+
+
+WorkflowDumper.add_representer(
+    DecisionScript, lambda dumper, text: dumper.represent_scalar("tag:yaml.org,2002:str", text, "|")
+)
 
 
 def _validate_github_graph(graph: Graph) -> _GitHubConfiguration:
@@ -337,6 +343,12 @@ def _validate_step(step: Step) -> None:
         raise ValueError(message)
 
 
+def _managed_file(path: PurePosixPath, content: str) -> GeneratedFile:
+    if path == GRAPH_MANIFEST:
+        return GeneratedFile(path, content, json_marker=("_generated", GENERATED_NOTICE))
+    return GeneratedFile(path, content, overwrite_marker=GENERATED_HEADER)
+
+
 def compile_graph(graph: Graph) -> GeneratedProject:
     """Compile one graph through the public declaration seam."""
     configuration = _validate_github_graph(graph)
@@ -348,7 +360,7 @@ def compile_graph(graph: Graph) -> GeneratedProject:
     manifest["graphDigest"] = digest
     manifest["_generated"] = GENERATED_NOTICE
     files = (
-        GeneratedFile(
+        _managed_file(
             EXECUTION_WORKFLOW,
             _yaml_file(
                 _execution_workflow(
@@ -359,7 +371,7 @@ def compile_graph(graph: Graph) -> GeneratedProject:
                 )
             ),
         ),
-        GeneratedFile(
+        _managed_file(
             PUSH_WORKFLOW,
             _yaml_file(
                 _execution_workflow(
@@ -370,11 +382,11 @@ def compile_graph(graph: Graph) -> GeneratedProject:
                 )
             ),
         ),
-        GeneratedFile(
+        _managed_file(
             PUBLICATION_WORKFLOW,
             _publication_yaml(configuration),
         ),
-        GeneratedFile(GRAPH_MANIFEST, _canonical_json(manifest)),
+        _managed_file(GRAPH_MANIFEST, _canonical_json(manifest)),
     )
     return GeneratedProject(digest, files)
 
@@ -409,15 +421,15 @@ def _compile_flows(graph: Graph, configuration: _GitHubConfiguration) -> Generat
         else:
             workflow["on"] = {"pull_request": {"branches": [configuration.default_branch]}}
         path = EXECUTION_WORKFLOW if flow.trigger == "pull-request" else PUSH_WORKFLOW
-        files.append(GeneratedFile(path, _yaml_file(workflow, width=1_000)))
+        files.append(_managed_file(path, _yaml_file(workflow, width=1_000)))
     if any(flow.presentation == "github-pr" for flow in graph.flows):
         files.append(
-            GeneratedFile(
+            _managed_file(
                 PUBLICATION_WORKFLOW,
                 _publication_yaml(configuration),
             )
         )
-    files.append(GeneratedFile(GRAPH_MANIFEST, _canonical_json(manifest)))
+    files.append(_managed_file(GRAPH_MANIFEST, _canonical_json(manifest)))
     paths = {item.path for item in files}
     retired = tuple(
         path
@@ -439,9 +451,14 @@ def _flow_value(flow: Flow) -> dict[str, JsonValue]:
         "nodes": [
             {
                 "id": node.id,
-                "operation": node.operation,
+                **(
+                    {"type": "decision"}
+                    if node.condition is not None
+                    else {"operation": node.operation}
+                ),
                 "needs": list(node.needs),
                 "checkpoint": {},
+                **routing_contract(node),
             }
             for node in flow.nodes
         ],
@@ -524,6 +541,7 @@ def _node_value(node: Node, profile: Profile) -> dict[str, JsonValue]:
             },
         },
         "env": {**profile.environment, **node.environment},
+        **routing_contract(node),
     }
     _put_optional(value, "timeoutMinutes", node.timeout_minutes or profile.timeout_minutes)
     if node.steps:
@@ -594,14 +612,19 @@ def _execution_workflow(
     flow: Flow | None = None,
 ) -> dict[str, JsonValue]:
     profiles = graph.expanded_profiles(CAPABILITIES.profile_defaults)
-    jobs: dict[str, JsonValue] = {
-        node.id: _execution_job(
-            node,
-            profiles[node.profile],
-            _ExecutionContext(configuration, digest, projection.event == "pull-request", flow),
+    context = _ExecutionContext(configuration, digest, projection.event == "pull-request", flow)
+    routed = any(node.condition is not None or node.join_active for node in projection.nodes)
+    jobs: dict[str, JsonValue] = {}
+    for node in projection.nodes:
+        job = (
+            decision_job(node.title, node.condition)
+            if node.condition is not None
+            else _execution_job(node, profiles[node.profile], context)
         )
-        for node in projection.nodes
-    }
+        if node.needs and routed:
+            job["needs"] = list(node.needs)
+            job["if"] = dependency_condition(node)
+        jobs[node.id] = job
     trigger: dict[str, JsonValue]
     name: str
     if projection.event == "pull-request":

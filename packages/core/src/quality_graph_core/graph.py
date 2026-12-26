@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from graphlib import TopologicalSorter
 from typing import TYPE_CHECKING, cast
 
 import yaml
@@ -26,6 +27,13 @@ MAX_LUA_SOURCE_BYTES = 65_536
 MAX_OPERATION_ITEMS = 64
 MAX_AFTER_SCRIPT_COMMANDS = 100
 MAX_ARTIFACT_PATHS = 100
+MAX_CHANGED_GLOBS = 100
+MAX_CONDITION_LENGTH = 255
+DECISION_EVENTS = ("pull_request", "push")
+_BRANCH_SEGMENT = r"[a-zA-Z0-9_+@-][a-zA-Z0-9._+@-]*"
+BRANCH_PATTERN = rf"^(?!.*\.\.)(?!-){_BRANCH_SEGMENT}(?:/{_BRANCH_SEGMENT})*$"
+_GLOB_SEGMENT = r"(?!\.{1,2}(?:/|$))[a-zA-Z0-9._+@*?-]+"
+CHANGED_GLOB_PATTERN = rf"^{_GLOB_SEGMENT}(?:/{_GLOB_SEGMENT})*$"
 
 
 class AdapterKind(StrEnum):
@@ -43,6 +51,14 @@ class DependencyPolicy(StrEnum):
 
     GRAPH = "graph"
     NONE = "none"
+
+    def validate(self, nodes: Iterable[Node | FlowNode]) -> None:
+        """Never erase routing when projecting independent operations."""
+        if self is DependencyPolicy.NONE and any(
+            node.condition is not None or node.ports or node.join_active for node in nodes
+        ):
+            message = "decisions, conditional edges and active joins require graph dependencies"
+            raise ValueError(message)
 
 
 @dataclass(frozen=True)
@@ -217,10 +233,14 @@ class Node:
     permissions: Mapping[str, str] | None = None
     after_script: tuple[str, ...] = ()
     artifact_paths: tuple[str, ...] = ()
+    condition: Mapping[str, JsonValue] | None = None
+    ports: Mapping[str, bool] = field(default_factory=dict)
+    join_active: bool = False
 
     def __post_init__(self) -> None:
         """Validate node identity and local execution overrides."""
         _identifier(self.id, "node")
+        _validate_routing(self)
         if self.steps and self.step != self.steps[0]:
             message = "the primary step must match the first execution step"
             raise ValueError(message)
@@ -285,6 +305,9 @@ class Operation:
             permissions=self.permissions,
             after_script=self.after_script,
             artifact_paths=self.artifact_paths,
+            condition=placement.condition,
+            ports=placement.ports,
+            join_active=placement.join_active,
         )
 
 
@@ -295,6 +318,9 @@ class FlowNode:
     id: str
     operation: str
     needs: tuple[str, ...] = ()
+    condition: Mapping[str, JsonValue] | None = None
+    ports: Mapping[str, bool] = field(default_factory=dict)
+    join_active: bool = False
 
 
 @dataclass(frozen=True)
@@ -359,9 +385,7 @@ class Graph:
             message = f"unknown flow: {flow_id}"
             raise ValueError(message)
         operations = {operation.id: operation for operation in self.operations}
-        nodes = tuple(
-            operations[node.operation].place(node, flow.dependencies) for node in flow.nodes
-        )
+        nodes = _resolve_flow_nodes(flow, operations, flow.dependencies)
         return replace(self, nodes=nodes, operations=(), flows=(), flow_id=flow.id)
 
     def expanded_profiles(self, defaults: ProfileDefaults | None = None) -> dict[str, Profile]:
@@ -459,24 +483,37 @@ def _parse_graph(data: dict[str, JsonValue]) -> Graph:
             "administration",
             "operations",
             "flows",
+            "dags",
         },
         "graph",
     )
     profiles = _mapping(data.get("profiles"), "profiles")
-    explicit = "operations" in data or "flows" in data
+    explicit = "dags" in data or "operations" in data or "flows" in data
     if explicit and ("nodes" in data or "execution" in data):
         message = "operations/flows cannot be combined with legacy nodes/execution"
         raise ValueError(message)
-    if explicit and (not data.get("operations") or not data.get("flows")):
+    if explicit and not data.get("flows"):
         message = "explicit declarations require nonempty operations and flows"
         raise ValueError(message)
     nodes = _mapping(data.get("nodes", {}) if explicit else data.get("nodes"), "nodes")
+    profiles_parsed = tuple(
+        _parse_profile(name, JSON.object(value, f"profile {name}"))
+        for name, value in profiles.items()
+    )
+    operations = tuple(
+        operation
+        for name, value in _mapping(data.get("operations", {}), "operations").items()
+        for operation in _expand_operation(name, JSON.object(value, f"operation {name}"))
+    )
+    contracts = {operation.id: operation for operation in operations}
+    dags = {}
+    for name, value in _mapping(data.get("dags", {}), "dags").items():
+        placements = _placements(JSON.object(value, f"dag {name}"), ())
+        _validate_flow(Flow(name, "pull-request", placements), contracts, profiles_parsed)
+        dags[name] = placements
     return Graph(
         _parse_provider(data.get("provider", "github"), data.get("runtime")),
-        tuple(
-            _parse_profile(name, JSON.object(value, f"profile {name}"))
-            for name, value in profiles.items()
-        ),
+        profiles_parsed,
         tuple(
             _parse_node(name, JSON.object(value, f"node {name}")) for name, value in nodes.items()
         ),
@@ -484,13 +521,9 @@ def _parse_graph(data: dict[str, JsonValue]) -> Graph:
         _parse_administration(JSON.object(data.get("administration", {}), "administration")),
         JSON.integer(data.get("version"), "graph version"),
         _parse_execution(_mapping(data.get("execution", {}), "execution")),
+        operations,
         tuple(
-            operation
-            for name, value in _mapping(data.get("operations", {}), "operations").items()
-            for operation in _expand_operation(name, JSON.object(value, f"operation {name}"))
-        ),
-        tuple(
-            _parse_flow(name, JSON.object(value, f"flow {name}"))
+            _parse_flow(name, JSON.object(value, f"flow {name}"), dags, contracts, profiles_parsed)
             for name, value in _mapping(data.get("flows", {}), "flows").items()
         ),
     )
@@ -573,28 +606,111 @@ def _parse_operation(name: str, data: dict[str, JsonValue]) -> Operation:
     )
 
 
-def _parse_flow(name: str, data: dict[str, JsonValue]) -> Flow:
-    _reject_unknown(
-        data,
-        {"trigger", "nodes", "dependencies", "presentation", "concurrency"},
-        f"flow {name}",
-    )
-    trigger, branches = _parse_trigger(data.get("trigger"))
+def _parse_dependencies(value: JsonValue) -> tuple[tuple[str, ...], dict[str, bool]]:
+    needs: list[str] = []
+    ports: dict[str, bool] = {}
+    for item in JSON.array(value, "needs"):
+        name, separator, port = JSON.string(item, "dependency").partition(".")
+        _identifier(name, "dependency")
+        if separator:
+            if port not in {"true", "false"}:
+                message = f"invalid decision port on {name}: expected .true or .false"
+                raise ValueError(message)
+            ports[name] = port == "true"
+        needs.append(name)
+    return tuple(needs), ports
+
+
+def _placement_condition(placement: dict[str, JsonValue]) -> Mapping[str, JsonValue] | None:
+    if "type" not in placement:
+        _reject_unknown(placement, {"operation", "needs", "join", "after-required"}, "flow node")
+        return None
+    if placement["type"] != "decision":
+        message = "flow node type must be decision"
+        raise ValueError(message)
+    _reject_unknown(placement, {"type", "condition", "needs", "join"}, "decision node")
+    return JSON.object(placement.get("condition"), "decision condition")
+
+
+def _placements(data: dict[str, JsonValue], required: tuple[str, ...]) -> tuple[FlowNode, ...]:
     nodes: list[FlowNode] = []
-    for node_id, value in _mapping(data.get("nodes"), f"flow {name} nodes").items():
-        placement = JSON.object(value, f"flow {name} node {node_id}")
-        _reject_unknown(placement, {"operation", "needs"}, "flow node")
+    for node_id, value in data.items():
+        placement = JSON.object(value, f"node {node_id}")
+        condition = _placement_condition(placement)
+        needs, ports = _parse_dependencies(placement.get("needs", []))
+        if "join" in placement and placement["join"] != "active":
+            message = "flow node join must be active"
+            raise ValueError(message)
+        if JSON.boolean(placement.get("after-required", False), "after-required"):
+            if not required:
+                message = "after-required needs a DAG with blocking checks"
+                raise ValueError(message)
+            needs += tuple(item for item in required if item not in needs)
         nodes.append(
             FlowNode(
                 node_id,
                 JSON.string(placement.get("operation", node_id), "operation reference"),
-                tuple(
-                    JSON.string(item, "dependency")
-                    for item in JSON.array(placement.get("needs", []), "needs")
-                ),
+                needs,
+                condition=condition,
+                ports=ports,
+                join_active="join" in placement,
             )
         )
-    return Flow(
+    return tuple(nodes)
+
+
+def _shared_nodes(
+    data: dict[str, JsonValue], dags: Mapping[str, tuple[FlowNode, ...]]
+) -> tuple[FlowNode, ...]:
+    if "dag" not in data and "overrides" not in data:
+        return ()
+    name = JSON.string(data.get("dag"), "dag reference")
+    if name not in dags:
+        message = f"unknown DAG: {name}"
+        raise ValueError(message)
+    if data.get("dependencies", "graph") != "graph":
+        message = "shared DAG requires graph dependencies"
+        raise ValueError(message)
+    overrides = _string_mapping(data.get("overrides", {}), "overrides")
+    nodes = dags[name]
+    if set(overrides) - {node.id for node in nodes if node.condition is None}:
+        message = f"unknown override target in DAG {name}"
+        raise ValueError(message)
+    return tuple(replace(node, operation=overrides.get(node.id, node.operation)) for node in nodes)
+
+
+def _parse_flow(
+    name: str,
+    data: dict[str, JsonValue],
+    dags: Mapping[str, tuple[FlowNode, ...]],
+    contracts: Mapping[str, Operation],
+    profiles: tuple[Profile, ...],
+) -> Flow:
+    _reject_unknown(
+        data,
+        {
+            "trigger",
+            "nodes",
+            "dependencies",
+            "presentation",
+            "concurrency",
+            "dag",
+            "overrides",
+            "selection",
+        },
+        f"flow {name}",
+    )
+    trigger, branches = _parse_trigger(data.get("trigger"))
+    shared = _shared_nodes(data, dags)
+    required = tuple(
+        node.id
+        for node in shared
+        if node.condition is None
+        and node.operation in contracts
+        and contracts[node.operation].policy.blocking
+    )
+    nodes = shared + _placements(_mapping(data.get("nodes", {}), f"flow {name} nodes"), required)
+    flow = Flow(
         name,
         trigger,
         tuple(nodes),
@@ -602,7 +718,7 @@ def _parse_flow(name: str, data: dict[str, JsonValue]) -> Flow:
             JSON.string(
                 data.get(
                     "dependencies",
-                    "none" if trigger == "push" else "graph",
+                    "none" if trigger == "push" and not shared else "graph",
                 ),
                 "dependencies",
             )
@@ -611,6 +727,50 @@ def _parse_flow(name: str, data: dict[str, JsonValue]) -> Flow:
         branches,
         JSON.optional_string(data.get("concurrency"), "flow concurrency"),
     )
+    selection = data.get("selection", "selective")
+    if selection == "selective":
+        return flow
+    if selection != "full" or not shared:
+        message = f"flow {name}: selection must be selective or full (full requires a shared DAG)"
+        raise ValueError(message)
+    _validate_flow(flow, contracts, profiles)
+    return replace(flow, nodes=_full_selection(flow))
+
+
+def _full_selection(flow: Flow) -> tuple[FlowNode, ...]:
+    """
+    Contract change selectors to their nearest real prerequisites, in needs order.
+
+    The frontier stops at each real job. Route ancestry instead crosses jobs, so a
+    false edge can only bypass a path downstream of the same selector's true port.
+    Validate the original flow before contracting it; Graph validates the result.
+    """
+    nodes = {node.id: node for node in flow.nodes}
+    frontier: dict[str, tuple[str, ...]] = {}
+    routes: dict[str, set[str]] = {}
+    projected: dict[str, FlowNode] = {}
+    for key in TopologicalSorter({node.id: node.needs for node in flow.nodes}).static_order():
+        node = nodes[key]
+        active = [parent for parent in node.needs if node.ports.get(parent, True)]
+        routes[key] = {selector for parent in active for selector in routes[parent]}
+        for selector, port in node.ports.items():
+            if not port and not (node.join_active and selector in routes[key]):
+                message = (
+                    f"flow {flow.id}: {selector}.false at {key} is not a bypass; "
+                    "full selection requires an active join with the true route"
+                )
+                raise ValueError(message)
+        needs = tuple(dict.fromkeys(check for parent in active for check in frontier[parent]))
+        if node.condition is None:
+            projected[key] = replace(node, needs=needs, ports={}, join_active=False)
+            frontier[key] = (key,)
+        else:
+            if "changed" not in node.condition:
+                message = f"flow {flow.id}: full selection cannot remove non-change decision {key}"
+                raise ValueError(message)
+            routes[key].add(key)
+            frontier[key] = needs
+    return tuple(projected[key] for key in nodes if key in projected)
 
 
 def _parse_trigger(
@@ -640,7 +800,10 @@ def _parse_trigger(
 
 
 def _validate_flows(graph: Graph) -> None:
-    if graph.nodes or graph.execution or not graph.operations or not graph.flows:
+    missing_operations = not graph.operations and any(
+        node.condition is None for flow in graph.flows for node in flow.nodes
+    )
+    if graph.nodes or graph.execution or missing_operations or not graph.flows:
         message = "explicit declarations require operations and flows, without nodes/execution"
         raise ValueError(message)
     operations = {operation.id: operation for operation in graph.operations}
@@ -674,20 +837,33 @@ def _validate_flow(
     flow: Flow, operations: Mapping[str, Operation], profiles: tuple[Profile, ...]
 ) -> None:
     _validate_flow_settings(flow)
-    resolved: list[Node] = []
-    for node in flow.nodes:
-        if node.operation not in operations:
-            message = f"unknown operation in flow {flow.id}: {node.operation}"
-            raise ValueError(message)
-        operation = operations[node.operation]
-        if operation.diff_only and flow.trigger != "pull-request":
-            message = f"diff-only operation must remain PR-only: {operation.id}"
-            raise ValueError(message)
-        resolved.append(operation.place(node, DependencyPolicy.GRAPH))
-    nodes = tuple(resolved)
+    flow.dependencies.validate(flow.nodes)
+    nodes = _resolve_flow_nodes(flow, operations, DependencyPolicy.GRAPH)
     _validate_node_references(
         nodes, {profile.id: profile for profile in profiles}, _unique_nodes(nodes)
     )
+
+
+def _resolve_flow_nodes(
+    flow: Flow, operations: Mapping[str, Operation], dependencies: DependencyPolicy
+) -> tuple[Node, ...]:
+    resolved: list[Node] = []
+    for node in flow.nodes:
+        if node.condition is not None:
+            if node.operation != node.id:
+                message = f"decision {node.id} cannot reference an operation"
+                raise ValueError(message)
+            operation = Operation(node.id, node.id.replace("-", " ").title(), Step(run=":"))
+        elif node.operation in operations:
+            operation = operations[node.operation]
+        else:
+            message = f"unknown operation in flow {flow.id}: {node.operation}"
+            raise ValueError(message)
+        if operation.diff_only and flow.trigger != "pull-request":
+            message = f"diff-only operation must remain PR-only: {operation.id}"
+            raise ValueError(message)
+        resolved.append(operation.place(node, dependencies))
+    return tuple(resolved)
 
 
 def _parse_profile(name: str, data: dict[str, JsonValue]) -> Profile:
@@ -991,6 +1167,50 @@ def _validate_profile_references(
     _visit_profiles(profiles)
 
 
+def _validate_condition(condition: Mapping[str, JsonValue]) -> None:
+    if len(condition) != 1 or not condition.keys() <= {"branch", "event", "changed"}:
+        message = "decision condition must select exactly one of branch, event or changed"
+        raise ValueError(message)
+    if "event" in condition:
+        if condition["event"] not in DECISION_EVENTS:
+            message = "decision event must be pull_request or push"
+            raise ValueError(message)
+    elif "branch" in condition:
+        branch = JSON.string(condition["branch"], "decision branch")
+        if len(branch) > MAX_CONDITION_LENGTH or not re.fullmatch(BRANCH_PATTERN, branch):
+            message = "decision branch must be a safe literal branch name"
+            raise ValueError(message)
+    else:
+        patterns = JSON.array(condition["changed"], "decision changed")
+        if not 1 <= len(patterns) <= MAX_CHANGED_GLOBS:
+            message = f"decision changed requires 1 to {MAX_CHANGED_GLOBS} globs"
+            raise ValueError(message)
+        seen: set[str] = set()
+        for item in patterns:
+            pattern = JSON.string(item, "decision changed glob")
+            if (
+                len(pattern) > MAX_CONDITION_LENGTH
+                or not re.fullmatch(CHANGED_GLOB_PATTERN, pattern)
+                or pattern in seen
+            ):
+                message = "decision changed requires unique, safe repository-relative globs"
+                raise ValueError(message)
+            seen.add(pattern)
+
+
+def _validate_routing(node: Node) -> None:
+    if node.condition is not None:
+        _validate_condition(node.condition)
+    if node.ports.keys() - set(node.needs) or not all(
+        isinstance(value, bool) for value in node.ports.values()
+    ):
+        message = f"node {node.id} ports must map dependencies to true or false"
+        raise ValueError(message)
+    if node.join_active and not node.needs:
+        message = f"active join requires dependencies: {node.id}"
+        raise ValueError(message)
+
+
 def _validate_node_references(
     declared: tuple[Node, ...],
     profiles: Mapping[str, Profile],
@@ -1004,6 +1224,13 @@ def _validate_node_references(
         if unknown:
             message = f"unknown dependencies for node {node.id}: {', '.join(sorted(unknown))}"
             raise ValueError(message)
+        for dependency in node.needs:
+            if nodes[dependency].condition is not None and dependency not in node.ports:
+                message = f"decision dependency {dependency} requires a .true or .false port"
+                raise ValueError(message)
+            if nodes[dependency].condition is None and dependency in node.ports:
+                message = f"only decision dependencies have ports: {dependency}"
+                raise ValueError(message)
     _visit_nodes(nodes)
 
 

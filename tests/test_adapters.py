@@ -21,7 +21,9 @@ from quality_graph_core.policy import policy_controls
 from quality_graph_core.result import (
     ControlKind,
     FailureKind,
+    JsonValue,
     Provenance,
+    Result,
     ResultStatus,
     Severity,
     SourceLocation,
@@ -130,7 +132,7 @@ def test_sarif_adapter_handles_clean_report_and_command_failure() -> None:
     assert failed.failure_kind is FailureKind.QUALITY
 
 
-def test_sarif_adapter_defaults_to_notice_and_semantic_fingerprint() -> None:
+def test_sarif_adapter_defaults_to_warning_and_semantic_fingerprint() -> None:
     report = json.dumps(
         {
             "runs": [
@@ -157,7 +159,7 @@ def test_sarif_adapter_defaults_to_notice_and_semantic_fingerprint() -> None:
     result = adapt_sarif(context(), report)
 
     assert result.status is ResultStatus.PASSED
-    assert result.findings[0].severity is Severity.NOTICE
+    assert result.findings[0].severity is Severity.WARNING
     assert result.findings[0].fingerprint is not None
 
 
@@ -330,3 +332,45 @@ def test_sarif_partial_fingerprints_do_not_collapse_different_tools() -> None:
     }
     result = adapt_sarif(context(), json.dumps(report).encode())
     assert len({item.id for item in result.findings}) == 2
+
+
+@pytest.mark.parametrize(
+    ("reference", "expected"),
+    [
+        ({"ruleId": "R"}, Severity.ERROR),
+        ({"ruleIndex": 0}, Severity.ERROR),
+        ({"ruleId": "R", "level": "note"}, Severity.NOTICE),
+        ({"ruleId": "R", "kind": "pass"}, Severity.NOTICE),
+    ],
+)
+def test_sarif_resolves_run_local_levels(
+    reference: dict[str, JsonValue], expected: Severity
+) -> None:
+    rule = {"id": "R", "defaultConfiguration": {"level": "error"}}
+    finding = {**reference, "message": {"text": "problem"}}
+    run = {"tool": {"driver": {"name": "demo", "rules": [rule]}}, "results": [finding]}
+    result = adapt_sarif(context(), json.dumps({"runs": [run]}).encode())
+    assert result.findings[0].severity is expected
+    assert (result.status is ResultStatus.FAILED) == (expected is Severity.ERROR)
+
+
+def test_junit_duplicate_occurrences_are_stable_across_suite_order() -> None:
+    case = '<testcase name="x"><failure message="oops"/></testcase>'
+    linux = f'<testsuite name="linux" failures="2">{case}{case}</testsuite>'
+    mac = f'<testsuite name="mac" failures="1">{case}</testsuite>'
+
+    def collect(suites: str) -> Result:
+        return adapt_junit(context(), f'<testsuites failures="3">{suites}</testsuites>'.encode())
+
+    result = collect(linux + mac)
+    assert result.status is ResultStatus.FAILED
+    assert len({item.id for item in result.findings}) == 3
+    assert len({item.fingerprint for item in result.findings}) == 1
+    assert collect(mac + linux).findings == result.findings[2:] + result.findings[:2]
+
+
+@pytest.mark.parametrize("counts", ['failures="1"', 'errors="2"', 'errors="bad"'])
+def test_junit_rejects_missing_details(counts: str) -> None:
+    with pytest.raises(AdapterError, match="JUnit"):
+        adapt_junit(context(), f'<testsuite tests="1" {counts}/>'.encode())
+    assert adapt_junit(context(), b'<testsuite tests="0"/>').status is ResultStatus.PASSED

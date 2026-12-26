@@ -1,10 +1,19 @@
 import json
+from pathlib import Path
 
 import pytest
 from scripts.check_report import combine
 
-from quality_graph_core.adapters import AdapterError, adapt_junit, adapt_native, adapt_sarif
-from quality_graph_core.graph import Graph
+from qg_python.report import Finding, native_report
+from quality_graph_core.adapters import (
+    MAX_REPORT_BYTES,
+    AdapterError,
+    adapt_junit,
+    adapt_native,
+    adapt_sarif,
+)
+from quality_graph_core.collection import collect_report
+from quality_graph_core.graph import AdapterKind, Graph
 from quality_graph_core.policy import ApprovalTarget, effective_graph
 from quality_graph_core.result import ControlKind, FailureKind, Result, ResultStatus
 from tests.test_adapters import context
@@ -116,3 +125,17 @@ def test_bounded_sarif_warnings_remain_a_quality_failure() -> None:
     assert result.omitted_findings == 1
     assert result.failure_kind is FailureKind.QUALITY
     assert result.status is ResultStatus.FAILED
+
+
+def test_large_python_report_round_trips_within_collector_budget(tmp_path: Path) -> None:
+    findings = tuple(Finding("test.py", i + 1, 1, "é" * 400) for i in range(10_000))
+    payload = native_report("no-comments", findings, 1)
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(payload, sort_keys=True) + "\n")
+    assert path.stat().st_size <= MAX_REPORT_BYTES
+    result = collect_report(context(), AdapterKind.NATIVE, tmp_path, path.name)
+    assert result.failure_kind is FailureKind.QUALITY
+    assert 0 < len(result.findings) == len(result.annotations)
+    assert len(result.findings) + result.omitted_findings == 10_000
+    assert result.omitted_findings > 0
+    assert result.metrics[1].value == "10000"

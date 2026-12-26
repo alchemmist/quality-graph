@@ -55,8 +55,8 @@ Use the matching [released toolchain](installation.md) with the runtime pinned a
 
 Identifiers use lowercase letters, digits and hyphens, start with a letter, and have at most 63
 characters. Operations and flows have independent namespaces. Each placement has a flow-local
-node ID and references an operation through `operation`, defaulting to its node ID. A placement
-accepts only `operation` and `needs`. It cannot override a
+node ID and references an operation through `operation`, defaulting to its node ID. An ordinary placement
+accepts `operation`, `needs`, `join` and, for local extensions, `after-required`. It cannot override a
 command or execution profile. Aliases use the operation title followed by their local ID in
 parentheses so repeated operations remain distinguishable in the PR dashboard.
 
@@ -66,7 +66,7 @@ dependencies, duplicate IDs and cycles are errors. Dependencies cannot refer to 
 Operations cannot declare `needs` or `events`. A `diff-only: true` operation may only appear in a
 pull-request flow; membership never silently filters out a misplaced check.
 
-`dependencies` defaults to `graph` for PR flows and `none` for push flows. The main
+Without a shared DAG, `dependencies` defaults to `graph` for PR flows and `none` for push flows. The main
 flow runs exactly its explicitly selected checks, concurrently by default. Authors should include
 every applicable post-merge check and leave diff-only checks in the PR flow. `dependencies: graph`
 can opt a push flow into a DAG. Parallel execution still respects the provider's capacity limits.
@@ -83,6 +83,91 @@ Every step has the same command/action fields as a profile setup step. An operat
 An optional literal `concurrency` lane serializes executions without cancelling an in-progress
 run. Without it, PR/main retain the per-workflow/per-ref cancellation policy. Provider concurrency
 does not promise FIFO delivery or retain every queued execution.
+
+## Conditional branches on GitHub Actions
+
+Available since **v0.2.20**. Upgrade the CLI, GitHub provider and pinned runtime together.
+
+A decision is a flow-local node, not an operation. It evaluates one condition and selects
+one named output. Both paths exist in the generated workflow, but GitHub skips jobs on
+the other path. Use `dependencies: graph` (explicitly required for push flows). GitLab
+does not support conditional flows.
+
+For example, replace the `review` flow above with this one to run tests after linting
+when source files change, and after formatting otherwise:
+
+```yaml
+review:
+  trigger: pull-request
+  dependencies: graph
+  presentation: github-pr
+  nodes:
+    source-changed:
+      type: decision
+      condition:
+        changed: ["src/**"]
+    lint:
+      needs: [source-changed.true]
+    format:
+      needs: [source-changed.false]
+    test:
+      needs: [lint, format]
+      join: active
+```
+
+Use `condition: {branch: main}` to test a branch name (the source branch on a pull
+request), or `condition: {event: pull_request}` to test the GitHub event. A decision can
+itself have `needs`, including a port of another decision, for nested branches.
+
+By default all incoming dependencies must be active. A skipped path therefore stays
+inactive through subsequent jobs. Use `join: active` at the point where mutually
+exclusive paths converge: at least one incoming path must be active. A join does not
+ignore failures. A failed decision is an error, **not** a `false` result. In particular,
+do not use a contributor-controlled branch name to authorize privileged work.
+
+### Nested decisions and the Quality Gate
+
+For a second decision inside the source branch, replace `review` under `flows` with
+this example. It reuses the operations declared at the top of this page.
+
+<!-- docs-smoke: nested -->
+
+```yaml
+review:
+  trigger: pull-request
+  dependencies: graph
+  presentation: github-pr
+  nodes:
+    source:
+      type: decision
+      condition: {changed: ["src/**", "lib/**"]}
+    tests:
+      type: decision
+      needs: [source.true]
+      condition: {changed: ["tests/**"]}
+    lint:
+      needs: [tests.false]
+    format:
+      needs: [source.false]
+    test:
+      needs: [tests.true, lint, format]
+      join: active
+```
+
+- **Only docs or tests changed:** `source.false` selects `format`, then `test` runs.
+  The nested decision never runs, so neither of its ports is selected.
+- **Source changed without tests:** `tests.false` selects `lint`, then `test` runs.
+- **Source and tests changed:** `tests.true` leads directly to `test`.
+
+`changed` matches any listed repository-relative Git glob. Pull requests compare the
+merge base with the PR head. Pushes compare the previous and new commits; a new
+branch compares against an empty tree. Deletions count as changes.
+
+Run `qg generate` and `qg validate`, then commit the declaration and generated
+workflows together. In the PR dashboard, follow the labeled edges from each decision.
+An inactive check needs no result artifact. An unexpected skip on the selected path
+is not a pass. If `lint` fails, `test` is blocked and the gate stays failed; the
+inactive `format` path cannot rescue it.
 
 ## Presentation and result identity
 
@@ -184,3 +269,158 @@ item suffix, for example `Check chart (api)`.
 Only report paths substitute `{item}`, which is required when specifying a report file.
 `qg generate` emits the same manifest and jobs as the equivalent explicit operations;
 review and commit those files as usual. No runtime matrix or discovery step is involved.
+
+## Reuse PR checks before a main release (v0.2.19+)
+
+Define placements once in `dags`. Each event runs fresh jobs against its own checkout. Replace
+`QG_RELEASE_SHA` with the full commit SHA of the installed release.
+
+```yaml
+version: 0
+provider:
+  name: github
+  configuration:
+    runtime:
+      action: alchemmist/quality-graph@QG_RELEASE_SHA
+profiles:
+  default:
+    setup:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: "0"
+          persist-credentials: "false"
+operations:
+  lint: {run: make lint}
+  test: {run: make test}
+  audit: {run: make audit, policy: {blocking: false}}
+  coverage-diff:
+    diff-only: true
+    env: {BASE_SHA: "${{ github.event.pull_request.base.sha }}"}
+    run: make coverage-diff
+  coverage-full:
+    env: {BASE_SHA: "${{ github.event.before }}"}
+    run: make coverage-full
+  accept: {run: make release-acceptance}
+  image: {run: make image}
+  publish: {run: make publish}
+  promote: {run: make promote}
+dags:
+  quality:
+    lint: {}
+    test: {needs: [lint]}
+    coverage: {operation: coverage-diff, needs: [test]}
+    audit: {}
+flows:
+  review:
+    trigger: pull-request
+    presentation: github-pr
+    dag: quality
+  main:
+    trigger: {push: {branches: [main]}}
+    dag: quality
+    overrides: {coverage: coverage-full}
+    nodes:
+      accept: {after-required: true}
+      image: {needs: [accept]}
+      publish: {needs: [image]}
+      promote: {needs: [publish]}
+```
+
+`overrides` maps shared node IDs to replacement operations without changing edges. A shared DAG
+always uses `dependencies: graph`. Local `nodes` extend it and must use distinct IDs.
+`after-required: true` adds every shared placement whose effective operation has
+`policy.blocking: true` (the default) to the local job's `needs`, alongside any explicit needs.
+At least one blocking check is required. Here `accept` needs `lint`, `test` and `coverage`.
+Adding an independent blocking check adds it to the gate automatically.
+
+GitHub's default job success condition prevents release if any required job fails, is cancelled
+or is skipped. `audit` runs but does not gate release. An optional job explicitly listed as a
+prerequisite still gates its dependents. The push workflow runs each placement once, without
+reading PR artifacts. Each job has a fresh workspace: arrange storage and credentials for the
+image in your release commands.
+
+## One DAG for selective review and full verification
+
+Use a compiler and runtime with `selection` support (not v0.2.20). Move the review placements,
+including decisions, into `dags.quality`. Point both flows at it. Move main-only jobs into
+`main.nodes` and implementation differences into `main.overrides`. Compare the generated
+manifest with the old main plan before deleting the duplicate DAG.
+
+This smoke example uses shell commands so it needs no project-specific test runner. Save it
+as `qg.yaml`, replace `SELECTION_RUNTIME_SHA` with your reviewed runtime commit and run `qg generate`.
+
+<!-- full-selection-example -->
+
+```yaml
+version: 0
+runtime: {action: 'alchemmist/quality-graph@SELECTION_RUNTIME_SHA'}
+profiles: {default: {}}
+operations:
+  suite: {run: echo validate}
+  browser: {run: echo browser}
+  build: {run: echo build}
+  unit: {run: echo unit}
+  integration: {run: echo integration}
+  diff: {run: echo diff, diff-only: true}
+  baseline: {run: echo baseline, env: {BASE: '${{ github.event.before }}'}}
+  audit: {run: echo audit, policy: {blocking: false}}
+  accept: {run: echo accepted}
+  image: {run: echo image}
+dags:
+  quality:
+    suite: {}
+    ui: {type: decision, condition: {changed: ['web/**']}, needs: [suite]}
+    browser: {needs: [ui.true]}
+    bundle:
+      type: decision
+      condition: {changed: ['web/**', 'build/**']}
+      needs: [browser, ui.false]
+      join: active
+    build: {needs: [bundle.true]}
+    backend: {type: decision, condition: {changed: ['server/**']}, needs: [suite]}
+    tests: {type: decision, condition: {changed: ['server/src/**']}, needs: [backend.true]}
+    unit: {needs: [tests.true]}
+    integration: {needs: [tests.true]}
+    coverage: {operation: diff, needs: [unit, integration]}
+    audit: {}
+flows:
+  review: {trigger: pull-request, presentation: github-pr, dag: quality, selection: selective}
+  main:
+    trigger: {push: {branches: [main]}}
+    dag: quality
+    selection: full
+    overrides: {coverage: baseline}
+    nodes:
+      accept: {after-required: true}
+      image: {needs: [accept]}
+```
+
+- `selective` (also the default) keeps the declared routes. A build-only change reaches
+  `bundle` through `ui.false`. A failed browser job cannot take that bypass.
+- `full` requires a shared DAG and applies to the whole flow, including local extensions.
+  Every `changed` selector takes its true route. Follow each incoming edge backwards through
+  selectors until you hit checks: those are the job's prerequisites. Keep each once, in
+  `needs` order. A selector with no prerequisites contributes none. Active joins now require
+  **all** selected producers. No change detection jobs run on main.
+- A `.false` edge is a bypass only at `join: active` with another path from that selector's
+  true port. Here `build` needs `browser`, not just `suite`. Separate artifact producers
+  on opposite ports are rejected: use one logical node and an operation override instead.
+  `branch` and `event` decisions are rejected, not treated as authorization.
+- `after-required` includes the shared blocking checks after overrides, not `audit` or
+  decisions. Explicit local prerequisites still apply. Use the gate on the full flow:
+  a selective job skipped by routing is not a successful GitHub prerequisite.
+
+Inspect the concrete plans with
+`jq '.flows | map_values([.nodes[] | {id, operation, needs}])' .quality-graph/manifest.json`
+(or select `.flows.main.nodes` directly). For generated execution workflows run
+`actionlint -shellcheck= .github/workflows/quality-graph{,-push}.yml`. Older actionlint
+versions may not understand the separate publisher's `queue` key; see `make lint`.
+
+**Full selection does not mean full analysis.** Commands and `BASE` are not rewritten.
+For example, have `unit` and `integration` upload separate coverage files with pinned
+artifact actions in their `steps`. Both coverage implementations download those two
+artifacts from the current run, combine once, then either compare against the PR base
+(`diff`) or upload the combined file as the main baseline (`baseline`). Do not rerun tests
+or import PR results on push. A `diff-only` operation still requires a replacement on push.
+Keep privileged publishing in a separate trusted workflow, bound to the successful main
+run and exact SHA. Selection does not confer trust or change concurrency.

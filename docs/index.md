@@ -40,4 +40,12 @@ qg generate
 Generated workflows keep native jobs, logs, statuses, and retries. The declaration remains the
 source of truth.
 
+On GitHub Actions, [conditional branches](flows.md#conditional-branches-on-github-actions)
+let you select checks by changed files, branch or event and join the selected paths.
+
+[Use one DAG for PRs and main](flows.md#one-dag-for-selective-review-and-full-verification):
+run only affected checks on pull requests, then run every check on main. For example,
+keep both test jobs as prerequisites for coverage, but replace diff coverage with a full
+baseline on main. This requires a release newer than v0.2.20 with `selection` support.
+
 [Get started →](quickstart.md)

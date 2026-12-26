@@ -1,9 +1,99 @@
 {
   "$defs": {
-    "flow": {
+    "decision": {
       "additionalProperties": false,
       "properties": {
+        "condition": {
+          "additionalProperties": false,
+          "maxProperties": 1,
+          "minProperties": 1,
+          "properties": {
+            "branch": {
+              "maxLength": 255,
+              "minLength": 0,
+              "pattern": "^(?!.*\\.\\.)(?!-)[a-zA-Z0-9_+@-][a-zA-Z0-9._+@-]*(?:/[a-zA-Z0-9_+@-][a-zA-Z0-9._+@-]*)*$",
+              "type": "string"
+            },
+            "changed": {
+              "items": {
+                "maxLength": 255,
+                "minLength": 0,
+                "pattern": "^(?!\\.{1,2}(?:/|$))[a-zA-Z0-9._+@*?-]+(?:/(?!\\.{1,2}(?:/|$))[a-zA-Z0-9._+@*?-]+)*$",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "event": {
+              "enum": [
+                "pull_request",
+                "push"
+              ],
+              "minLength": 0,
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "join": {
+          "const": "active"
+        },
+        "needs": {
+          "items": {
+            "$ref": "#/$defs/dependency"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "type": {
+          "const": "decision"
+        }
+      },
+      "required": [
+        "type",
+        "condition"
+      ],
+      "type": "object"
+    },
+    "dependency": {
+      "minLength": 0,
+      "pattern": "^[a-z][a-z0-9-]{0,62}(?:\\.(?:true|false))?$",
+      "type": "string"
+    },
+    "flow": {
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "nodes"
+          ]
+        },
+        {
+          "required": [
+            "dag"
+          ]
+        }
+      ],
+      "if": {
+        "properties": {
+          "selection": {
+            "const": "full"
+          }
+        },
+        "required": [
+          "selection"
+        ]
+      },
+      "properties": {
         "concurrency": {
+          "minLength": 0,
+          "pattern": "^[a-z][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "dag": {
           "minLength": 0,
           "pattern": "^[a-z][a-z0-9-]{0,62}$",
           "type": "string"
@@ -18,27 +108,51 @@
         },
         "nodes": {
           "additionalProperties": {
-            "additionalProperties": false,
-            "properties": {
-              "needs": {
-                "items": {
-                  "minLength": 0,
-                  "pattern": "^[a-z][a-z0-9-]{0,62}$",
-                  "type": "string"
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "after-required": {
+                    "type": "boolean"
+                  },
+                  "join": {
+                    "const": "active"
+                  },
+                  "needs": {
+                    "items": {
+                      "$ref": "#/$defs/dependency"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "operation": {
+                    "minLength": 0,
+                    "pattern": "^[a-z][a-z0-9-]{0,62}$",
+                    "type": "string"
+                  }
                 },
-                "type": "array",
-                "uniqueItems": true
+                "required": [],
+                "type": "object"
               },
-              "operation": {
-                "minLength": 0,
-                "pattern": "^[a-z][a-z0-9-]{0,62}$",
-                "type": "string"
+              {
+                "$ref": "#/$defs/decision"
               }
-            },
-            "required": [],
-            "type": "object"
+            ]
           },
           "minProperties": 1,
+          "propertyNames": {
+            "minLength": 0,
+            "pattern": "^[a-z][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "overrides": {
+          "additionalProperties": {
+            "minLength": 0,
+            "pattern": "^[a-z][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
           "propertyNames": {
             "minLength": 0,
             "pattern": "^[a-z][a-z0-9-]{0,62}$",
@@ -49,6 +163,14 @@
         "presentation": {
           "minLength": 0,
           "pattern": "^[a-z][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "selection": {
+          "enum": [
+            "selective",
+            "full"
+          ],
+          "minLength": 0,
           "type": "string"
         },
         "trigger": {
@@ -91,9 +213,13 @@
         }
       },
       "required": [
-        "trigger",
-        "nodes"
+        "trigger"
       ],
+      "then": {
+        "required": [
+          "dag"
+        ]
+      },
       "type": "object"
     },
     "label": {
@@ -870,6 +996,11 @@
             "required": [
               "flows"
             ]
+          },
+          {
+            "required": [
+              "dags"
+            ]
           }
         ]
       },
@@ -878,6 +1009,13 @@
       ]
     },
     {
+      "if": {
+        "properties": {
+          "operations": {
+            "maxProperties": 0
+          }
+        }
+      },
       "not": {
         "anyOf": [
           {
@@ -893,9 +1031,30 @@
         ]
       },
       "required": [
-        "operations",
         "flows"
-      ]
+      ],
+      "then": {
+        "properties": {
+          "dags": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "$ref": "#/$defs/decision"
+              }
+            }
+          },
+          "flows": {
+            "additionalProperties": {
+              "properties": {
+                "nodes": {
+                  "additionalProperties": {
+                    "$ref": "#/$defs/decision"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   ],
   "properties": {
@@ -915,6 +1074,52 @@
         }
       },
       "required": [],
+      "type": "object"
+    },
+    "dags": {
+      "additionalProperties": {
+        "additionalProperties": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "join": {
+                  "const": "active"
+                },
+                "needs": {
+                  "items": {
+                    "$ref": "#/$defs/dependency"
+                  },
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "operation": {
+                  "minLength": 0,
+                  "pattern": "^[a-z][a-z0-9-]{0,62}$",
+                  "type": "string"
+                }
+              },
+              "required": [],
+              "type": "object"
+            },
+            {
+              "$ref": "#/$defs/decision"
+            }
+          ]
+        },
+        "minProperties": 1,
+        "propertyNames": {
+          "minLength": 0,
+          "pattern": "^[a-z][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "type": "object"
+      },
+      "propertyNames": {
+        "minLength": 0,
+        "pattern": "^[a-z][a-z0-9-]{0,62}$",
+        "type": "string"
+      },
       "type": "object"
     },
     "execution": {
@@ -1003,7 +1208,6 @@
       "additionalProperties": {
         "$ref": "#/$defs/operation"
       },
-      "minProperties": 1,
       "propertyNames": {
         "minLength": 0,
         "pattern": "^[a-z][a-z0-9-]{0,62}$",

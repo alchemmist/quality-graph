@@ -73,7 +73,7 @@ class Project:
     def generate(self) -> GeneratedProject:
         """Write every deterministic generated file."""
         generated = self.render()
-        self._validate_output_paths(generated)
+        self._validate_output_paths(generated, writing=True)
         prettier_ignore = self._prettier_ignore(generated)
         retired = self._retired_paths(generated)
         for path in retired:
@@ -97,7 +97,7 @@ class Project:
             ignore_path.write_text(prettier_ignore)
         return generated
 
-    def _validate_output_paths(self, generated: GeneratedProject) -> None:
+    def _validate_output_paths(self, generated: GeneratedProject, *, writing: bool = False) -> None:
         root = self.root.resolve()
         for item in (*generated.files, GeneratedFile(PurePosixPath(PRETTIER_IGNORE_PATH), "")):
             path = self.root / item.path
@@ -107,11 +107,10 @@ class Project:
             if path.is_symlink():
                 message = f"Refusing to overwrite a generated-file symbolic link: {path}"
                 raise ValueError(message)
-            if (
-                item.overwrite_marker is not None
-                and path.is_file()
-                and not path.read_text().startswith(item.overwrite_marker)
-            ):
+            if path.exists() and not path.is_file():
+                message = f"Generated output is not a regular file: {path}"
+                raise FileExistsError(message)
+            if writing and path.is_file() and not _can_replace(item, path):
                 message = f"Refusing to overwrite unmanaged generated file: {path}"
                 raise FileExistsError(message)
 
@@ -133,6 +132,16 @@ class Project:
         problems: list[str] = []
         generated = self.render()
         self._validate_output_paths(generated)
+        try:
+            expected = self._prettier_ignore(generated)
+        except ValueError as error:
+            problems.append(str(error))
+        else:
+            ignore = self.root / PRETTIER_IGNORE_PATH
+            if ignore.is_file():
+                current = ignore.read_text()
+                if PRETTIER_BLOCK_START in current.splitlines() and expected != current:
+                    problems.append(f"stale generated block: {PRETTIER_IGNORE_PATH}")
         problems.extend(
             f"retired generated file: {path.relative_to(self.root)}"
             for path in self._retired_paths(generated)
@@ -234,6 +243,17 @@ class Project:
         root.mkdir(parents=True, exist_ok=True)
         configuration.write_text(source)
         return cls(root, graph, provider)
+
+
+def _can_replace(item: GeneratedFile, path: Path) -> bool:
+    if item.json_marker is not None:
+        key, expected = item.json_marker
+        try:
+            data = json.loads(path.read_text())
+        except json.JSONDecodeError:
+            return False
+        return isinstance(data, dict) and data.get(key) == expected
+    return item.overwrite_marker is None or path.read_text().startswith(item.overwrite_marker)
 
 
 def _configuration_path(root: Path) -> Path:

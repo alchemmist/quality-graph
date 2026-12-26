@@ -21,7 +21,9 @@ def project_event(graph: Graph, event: str, *, flow_id: str | None = None) -> Gr
         message = "legacy event projections do not have explicit flow identifiers"
         raise ValueError(message)
     nodes = tuple(node for node in graph.nodes if not node.events or event in node.events)
-    if graph.execution.get(event, DependencyPolicy.GRAPH) is DependencyPolicy.NONE:
+    dependencies = graph.execution.get(event, DependencyPolicy.GRAPH)
+    dependencies.validate(nodes)
+    if dependencies is DependencyPolicy.NONE:
         nodes = tuple(replace(node, needs=()) for node in nodes)
     else:
         membership = {node.id for node in nodes}
