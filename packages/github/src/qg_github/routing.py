@@ -43,7 +43,7 @@ def verify_routing(
     for key in graph.node_order():
         node = nodes[key]
         job = jobs[key]
-        planned = _decision(key, job) if job.get("planned") else None
+        planned = decision_outcome(key, job) if job.get("planned") else None
         if not failed_ancestry.isdisjoint(node.needs):
             failed_ancestry.add(key)
         incoming = (
@@ -66,7 +66,7 @@ def verify_routing(
             if key in results:
                 message = f"unexpected result artifact for decision {key}"
                 raise ArtifactError(message)
-            decisions[key] = planned if planned is not None else _decision(key, job)
+            decisions[key] = planned if planned is not None else decision_outcome(key, job)
         else:
             _verify_active_job(key, job, results.get(key))
             if job.get("conclusion") in ("failure", "cancelled", "timed_out"):
@@ -74,7 +74,8 @@ def verify_routing(
     return Routing(decisions, frozenset(inactive), frozenset(blocked))
 
 
-def _decision(key: str, job: Mapping[str, JsonValue]) -> bool:
+def decision_outcome(key: str, job: Mapping[str, JsonValue]) -> bool:
+    """Read exactly one successful marker from a completed decision job."""
     steps = job.get("steps")
     prefix = f"Decision {key}" if job.get("planned") else "Decision"
     markers = {f"{prefix}: true": True, f"{prefix}: false": False}
