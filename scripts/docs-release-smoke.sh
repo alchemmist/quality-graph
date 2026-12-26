@@ -57,7 +57,7 @@ if [[ $commit != "$(cat release-commit)" ]]; then
 	echo "Documented runtime does not match release tag $tag" >&2
 	exit 1
 fi
-uv pip install --python .venv/bin/python -r packages.txt
+uv pip install --refresh --python .venv/bin/python -r packages.txt
 for example in quickstart flows nested selection; do
 	cp "$example.yaml" qg.yaml
 	.venv/bin/qg generate
