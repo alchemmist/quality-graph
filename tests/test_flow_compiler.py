@@ -66,6 +66,7 @@ def test_explicit_flow_selection_and_named_concurrency() -> None:
     files = {str(item.path): item.content for item in compile_graph(only_main).files}
     assert set(files) == {
         ".github/workflows/quality-graph-push.yml",
+        ".github/workflows/quality-graph-push-check.yml",
         ".quality-graph/manifest.json",
     }
     workflow = yaml.safe_load(files[".github/workflows/quality-graph-push.yml"])
@@ -87,6 +88,7 @@ def test_pr_and_branch_checks_share_operations_without_sharing_jobs() -> None:
         ".github/workflows/quality-graph.yml",
         ".github/workflows/quality-graph-push.yml",
         ".github/workflows/quality-graph-publish.yml",
+        ".github/workflows/quality-graph-push-check.yml",
         ".quality-graph/manifest.json",
     }
 
