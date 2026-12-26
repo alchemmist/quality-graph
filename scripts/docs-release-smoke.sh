@@ -36,6 +36,11 @@ for page in ('quickstart', 'flows'):
     declaration = block(page, 'declaration', 'yaml')
     assert f"action: alchemmist/quality-graph@{release['action_sha']}\n" in declaration
     Path(f'{page}.yaml').write_text(declaration)
+flows = Path('flows.yaml').read_text()
+nested = block('flows', 'nested', 'yaml')
+Path('nested.yaml').write_text(flows.split('  review:', 1)[0] + ''.join(
+    '  ' + line for line in nested.splitlines(keepends=True)
+))
 Path('producer.json').write_text(block('adapters', 'producer', 'json'))
 PY
 tag=$(cat release-tag)
@@ -50,7 +55,7 @@ if [[ $commit != "$(cat release-commit)" ]]; then
 	exit 1
 fi
 uv pip install --python .venv/bin/python -r packages.txt
-for example in quickstart flows; do
+for example in quickstart flows nested; do
 	cp "$example.yaml" qg.yaml
 	.venv/bin/qg generate
 	.venv/bin/qg validate

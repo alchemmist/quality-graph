@@ -40,4 +40,7 @@ qg generate
 Generated workflows keep native jobs, logs, statuses, and retries. The declaration remains the
 source of truth.
 
+On GitHub Actions, [conditional branches](flows.md#conditional-branches-on-github-actions)
+let you select checks by changed files, branch or event and join the selected paths.
+
 [Get started →](quickstart.md)
