@@ -80,6 +80,23 @@ before regenerating: the installed provider supplies the workflow template. Pin
 `runtime.publisher-action` to that revision and keep `runtime.action` unchanged. Run `qg generate`
 and `qg validate`, then merge the declaration and publisher workflow into the default branch.
 
+## Hybrid GitHub publication (opt-in)
+
+Set `provider.configuration.runtime.publication: hybrid` and pin `runtime.publisher-action`
+to a revision supporting hybrid reconciliation. Run `qg generate` and `qg validate` with
+that revision and merge the declaration and generated publisher into the default branch.
+
+Each completed `Quality Graph` pull request workflow wakes the same reconciler as the
+five-minute schedule and manual dispatch below. The publish job shares one repository-wide
+concurrency group: one running job and at most one pending job, replaced by newer arrivals.
+This bounds pending jobs, not the number of workflow runs GitHub creates.
+
+A completion is only a wake-up signal. Even a stale event can start a scan: the job checks
+**all** open PRs targeting the default branch, not the triggering SHA. This lets one scan
+cover several completions without losing another PR's update. Only verified current attempts
+are eligible for publication. For repositories with many open PRs, monitor API usage or use
+`scheduled` to limit scan frequency.
+
 ## Scheduled GitHub publication (opt-in)
 
 To replace `workflow_run`, set `provider.configuration.runtime.publication: scheduled`, and

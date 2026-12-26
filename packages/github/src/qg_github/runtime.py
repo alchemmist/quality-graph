@@ -191,12 +191,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         if not reconcile_fork_event(port, event):
             watch_workflow_run(port, event)
     elif operation == ["reconcile"]:
-        event = read_event_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-        branch = default_branch_for_event(os.environ, event, "schedule", "workflow_dispatch")
-        sink = os.environ.get("GITHUB_STEP_SUMMARY")
-        reconcile_open_pulls(
-            HttpGitHubPort.from_environment(), branch, Path(sink) if sink else None
-        )
+        _reconcile()
     elif operation == ["scheduled-command"]:
         event = read_event_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
         branch = default_branch_for_event(os.environ, event, "issue_comment")
@@ -210,6 +205,20 @@ def main(arguments: Sequence[str] | None = None) -> int:
         message = f"Unsupported Quality Graph runtime operation: {' '.join(operation)}"
         raise SystemExit(message)
     return 0
+
+
+def _reconcile() -> None:
+    event = read_event_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    branch = default_branch_for_event(
+        os.environ, event, "schedule", "workflow_dispatch", "workflow_run"
+    )
+    if os.environ["GITHUB_EVENT_NAME"] == "workflow_run":
+        run = JSON.object(event.get("workflow_run"), "workflow run")
+        if event.get("action") != "completed" or run.get("event") != "pull_request":
+            message = "expected a completed pull request workflow"
+            raise ValueError(message)
+    sink = os.environ.get("GITHUB_STEP_SUMMARY")
+    reconcile_open_pulls(HttpGitHubPort.from_environment(), branch, Path(sink) if sink else None)
 
 
 def _command_outputs(outcome: CommandOutcome) -> None:
