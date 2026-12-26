@@ -12,6 +12,7 @@ from quality_graph_core.graph import (
     MAX_CHANGED_GLOBS,
     MAX_CONDITION_LENGTH,
 )
+from quality_graph_core.result import MAX_CONTROLS, MAX_FINDINGS
 
 if TYPE_CHECKING:
     from quality_graph_core.result import JsonValue
@@ -144,10 +145,10 @@ def result_schema_value() -> dict[str, JsonValue]:
         ),
         "summary": _string_schema(maximum=200_000),
         "metrics": _array_schema({"$ref": "#/$defs/metric"}, 100),
-        "findings": _array_schema({"$ref": "#/$defs/finding"}, 10_000),
+        "findings": _array_schema({"$ref": "#/$defs/finding"}, MAX_FINDINGS),
         "annotations": _array_schema({"$ref": "#/$defs/annotation"}, 10_000),
         "diagnostics": _array_schema({"$ref": "#/$defs/diagnostic"}, 100),
-        "controls": _array_schema({"$ref": "#/$defs/control"}, 10_000),
+        "controls": _array_schema({"$ref": "#/$defs/control"}, MAX_CONTROLS),
         "omittedFindings": {"type": "integer", "minimum": 0},
         "notes": _array_schema(_string_schema(minimum=1, maximum=1_000), 100),
         "provenance": {"$ref": "#/$defs/provenance"},

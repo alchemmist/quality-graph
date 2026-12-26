@@ -12,6 +12,7 @@ from quality_graph_core.result import (
     Finding,
     Result,
     ResultStatus,
+    Severity,
 )
 
 if TYPE_CHECKING:
@@ -60,17 +61,25 @@ def effective_graph(
     approvals: AbstractSet[ApprovalTarget],
 ) -> EffectiveGraph:
     """Apply only approvals that still match current graph findings."""
-    targets = frozenset(
-        target for node in graph.nodes for target in _node_targets(node, results.get(node.id))
-    )
+    local = {node.id: frozenset(_node_targets(node, results.get(node.id))) for node in graph.nodes}
+    targets = frozenset(target for group in local.values() for target in group)
     active = frozenset(approvals) & targets
     effective = {
-        node.id: _effective_result(node, result, active)
+        node.id: _effective_result(node, result, active & local[node.id])
         for node in graph.nodes
         for result in (results.get(node.id),)
         if result is not None
     }
     return EffectiveGraph(effective, targets, active)
+
+
+def enforce_execution(result: Result, levels: tuple[Severity, ...]) -> Result:
+    """Apply blocking severities without allowing findings to mask a command failure."""
+    if result.status is ResultStatus.PASSED and any(
+        item.severity in levels for item in result.findings
+    ):
+        return replace(result, status=ResultStatus.FAILED, failure_kind=FailureKind.QUALITY)
+    return result
 
 
 def policy_controls(

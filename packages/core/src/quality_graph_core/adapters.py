@@ -139,12 +139,17 @@ def _adapt_sarif(context: AdapterContext, report: bytes) -> Result:
     data = _decode_json(report, "SARIF")
     root = JSON.object(data, "SARIF report")
     runs = JSON.array(root.get("runs"), "SARIF runs")
-    entries: dict[str, tuple[Finding, Annotation | None]] = {}
+    entries: dict[tuple[str, str], tuple[Finding, Annotation | None]] = {}
     for run_value in runs:
         run = JSON.object(run_value, "SARIF run")
         rules = _sarif_rules(run)
+        tool = json.dumps(run.get("tool"), sort_keys=True)
+        for invocation in JSON.array(run.get("invocations", []), "SARIF invocations"):
+            if JSON.object(invocation, "SARIF invocation").get("executionSuccessful") is not True:
+                message = "SARIF invocation did not complete successfully"
+                raise AdapterError(message)
         for result_value in JSON.array(run.get("results", []), "SARIF results"):
-            identity = json.dumps({"tool": run.get("tool"), "result": result_value}, sort_keys=True)
+            identity = (tool, json.dumps(result_value, sort_keys=True))
             entries[identity] = _sarif_finding(JSON.object(result_value, "SARIF result"), rules)
     counts = Counter(finding.id for finding, _ in entries.values())
     findings: list[Finding] = []
@@ -152,7 +157,8 @@ def _adapt_sarif(context: AdapterContext, report: bytes) -> Result:
     for identity, (finding, annotation) in entries.items():
         resolved = finding
         if counts[finding.id] > 1:
-            fingerprint = hashlib.sha256(identity.encode()).hexdigest()
+            serialized = '{"result": ' + identity[1] + ', "tool": ' + identity[0] + "}"
+            fingerprint = hashlib.sha256(serialized.encode()).hexdigest()
             resolved = replace(finding, id=f"sarif-{fingerprint[:24]}", fingerprint=fingerprint)
         findings.append(resolved)
         if annotation is not None and len(findings) <= MAX_FINDINGS:
@@ -388,6 +394,7 @@ def _sarif_rules(run: dict[str, JsonValue]) -> dict[str | int, str]:
         rule = JSON.object(value, "SARIF rule")
         config = JSON.object(rule.get("defaultConfiguration", {}), "SARIF configuration")
         level = JSON.string(config.get("level", "warning"), "SARIF default level")
+        _sarif_severity(level)
         levels[index] = levels[JSON.string(rule.get("id"), "SARIF rule id")] = level
     return levels
 
@@ -428,7 +435,10 @@ def _sarif_severity(value: str | None) -> Severity:
         return Severity.ERROR
     if value == "warning":
         return Severity.WARNING
-    return Severity.NOTICE
+    if value in {"none", "note"}:
+        return Severity.NOTICE
+    message = "Invalid SARIF level"
+    raise AdapterError(message)
 
 
 def _sarif_location(value: JsonValue) -> SourceLocation | None:
