@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from graphlib import TopologicalSorter
+from graphlib import CycleError, TopologicalSorter
 from typing import TYPE_CHECKING, cast
 
 import yaml
@@ -400,20 +400,22 @@ class Graph:
                     else defaults.runner
                 ),
                 permissions=(
-                    defaults.permissions if profile.permissions is None else profile.permissions
+                    defaults.permissions
+                    if not profile.extends and profile.permissions is None
+                    else profile.permissions
                 ),
             )
             for profile in self.profiles
         }
         expanded: dict[str, Profile] = {}
 
-        def expand(profile: Profile) -> Profile:
-            if profile.id in expanded:
-                return expanded[profile.id]
+        parents = {key: (value.extends,) if value.extends else () for key, value in source.items()}
+        for key in TopologicalSorter(parents).static_order():
+            profile = source[key]
             if profile.extends is None:
                 result = profile
             else:
-                parent = expand(source[profile.extends])
+                parent = expanded[profile.extends]
                 result = replace(
                     profile,
                     setup=(*parent.setup, *profile.setup),
@@ -426,11 +428,7 @@ class Graph:
                     extends=None,
                 )
             expanded[profile.id] = result
-            return result
-
-        for profile in source.values():
-            expand(profile)
-        return expanded
+        return {key: expanded[key] for key in source}
 
     def node_order(self) -> tuple[str, ...]:
         """Return deterministic topological order with declaration-order ties."""
@@ -1118,24 +1116,18 @@ def _parse_administration(data: dict[str, JsonValue]) -> tuple[str, ...]:
 
 # pragma: no mutate end
 def _visit_profiles(profiles: Mapping[str, Profile]) -> None:
-    visited: set[str] = set()
-    active: set[str] = set()
+    _check_cycles(
+        {key: (profile.extends,) if profile.extends else () for key, profile in profiles.items()},
+        "profile inheritance",
+    )
 
-    def visit(profile_id: str) -> None:
-        if profile_id in active:
-            message = f"profile inheritance contains a cycle at {profile_id}"
-            raise ValueError(message)
-        if profile_id in visited:
-            return
-        active.add(profile_id)
-        parent = profiles[profile_id].extends
-        if parent is not None:
-            visit(parent)
-        active.remove(profile_id)
-        visited.add(profile_id)
 
-    for profile_id in profiles:
-        visit(profile_id)
+def _check_cycles(edges: dict[str, tuple[str, ...]], name: str) -> None:
+    try:
+        TopologicalSorter(edges).prepare()
+    except CycleError as error:
+        message = f"{name} contains a cycle at {error.args[1][0]}"
+        raise ValueError(message) from error
 
 
 def _unique_profiles(profiles: tuple[Profile, ...]) -> dict[str, Profile]:
@@ -1244,23 +1236,7 @@ def _validate_administrator_roles(roles: tuple[str, ...]) -> None:
 
 
 def _visit_nodes(nodes: Mapping[str, Node]) -> None:
-    visited: set[str] = set()
-    active: set[str] = set()
-
-    def visit(node_id: str) -> None:
-        if node_id in active:
-            message = f"graph contains a cycle at {node_id}"
-            raise ValueError(message)
-        if node_id in visited:
-            return
-        active.add(node_id)
-        for dependency in nodes[node_id].needs:
-            visit(dependency)
-        active.remove(node_id)
-        visited.add(node_id)
-
-    for node_id in nodes:
-        visit(node_id)
+    _check_cycles({key: node.needs for key, node in nodes.items()}, "graph")
 
 
 def _reject_duplicate_yaml_keys(node: yaml.Node) -> None:

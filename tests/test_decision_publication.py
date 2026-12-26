@@ -351,6 +351,7 @@ def test_partial_rerun_uses_the_retained_decision_unless_reexecuted(*, replaced:
         path = f"/actions/runs/10/attempts/{attempt}/jobs?per_page=100&page=1"
         port.enqueue("GET", path, {"jobs": records})
     retry = {"action": "completed", "workflow_run": RUN | {"run_attempt": 2}}
+    set_response(port, RUNS_PATH, {"workflow_runs": [retry["workflow_run"]]})
     outcome = publish_workflow_run(port, retry)
     assert outcome.status == (ResultStatus.FAILED if replaced else ResultStatus.PASSED)
 

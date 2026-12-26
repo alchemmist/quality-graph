@@ -374,3 +374,22 @@ def test_junit_rejects_missing_details(counts: str) -> None:
     with pytest.raises(AdapterError, match="JUnit"):
         adapt_junit(context(), f'<testsuite tests="1" {counts}/>'.encode())
     assert adapt_junit(context(), b'<testsuite tests="0"/>').status is ResultStatus.PASSED
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        {"results": [{"message": {"text": "bad"}, "level": "ERROR"}]},
+        {"invocations": [{"executionSuccessful": False}]},
+    ],
+)
+def test_sarif_rejects_incomplete_analysis(run: dict[str, JsonValue]) -> None:
+    with pytest.raises(AdapterError):
+        adapt_sarif(context(), json.dumps({"runs": [run]}).encode())
+
+
+def test_sarif_late_error_survives_deduplication() -> None:
+    results = [{"message": {"text": level}, "level": level} for level in ("warning", "error")]
+    result = adapt_sarif(context(), json.dumps({"runs": [{"results": results}]}).encode())
+    assert result.status is ResultStatus.FAILED
+    assert result.metrics[1].value == "1"

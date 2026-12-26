@@ -135,9 +135,11 @@ def test_partial_rerun_keeps_the_job_attempt_that_produced_each_result(
         }
     )
     cast("dict[str, JsonValue]", fixture["downloads"])["3"] = base64.b64encode(content).decode()
-    fake_github.reset(fixture)
     event = workflow_event()
-    cast("dict[str, JsonValue]", event["workflow_run"])["run_attempt"] = 2
+    run = cast("dict[str, JsonValue]", event["workflow_run"])
+    run["run_attempt"] = 2
+    fixture["workflow_runs"] = [run]
+    fake_github.reset(fixture)
     port = HttpGitHubPort("owner/repository", "token", base_url=fake_github.base_url)
 
     publish_workflow_run(port, event)
@@ -315,11 +317,12 @@ def test_final_publication_survives_unavailable_job_metadata(
             "status": status_code,
         }
     ]
+    event = workflow_event()
+    run = cast("dict[str, JsonValue]", event["workflow_run"])
+    run["run_attempt"] = attempt
+    fixture["workflow_runs"] = [run]
     fake_github.reset(fixture)
     port = HttpGitHubPort("owner/repository", "token", base_url=fake_github.base_url)
-
-    event = workflow_event()
-    cast("dict[str, JsonValue]", event["workflow_run"])["run_attempt"] = attempt
 
     outcome = publish_workflow_run(port, event)
 

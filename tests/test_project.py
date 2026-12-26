@@ -229,3 +229,37 @@ def test_generation_rejects_non_files_and_invalid_manifest_json(tmp_path: Path) 
         project.generate()
     assert manifest.read_text() == "manual notes"
     assert not (tmp_path / EXECUTION_WORKFLOW).exists()
+
+
+def test_enospc_before_replace_preserves_user_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = Project.initialize(tmp_path, RUNTIME)
+    ignore = tmp_path / ".prettierignore"
+    ignore.write_text("custom-rule\n")
+    original = Path.write_text
+
+    def fail(path: Path, data: str) -> int:
+        if path.name == ignore.name:
+            original(path, "")
+            raise OSError(28, "ENOSPC")
+        return original(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", fail)
+        with pytest.raises(OSError, match="ENOSPC"):
+            project.generate()
+    assert ignore.read_text() == "custom-rule\n"
+    project.generate()
+    assert ignore.read_text().startswith("custom-rule\n")
+
+
+def test_retire_managed_push_after_replacing_flow(tmp_path: Path) -> None:
+    path = tmp_path / "qg.yaml"
+    path.write_text(SOURCE)
+    Project.open(tmp_path).generate()
+    push = tmp_path / ".github/workflows/quality-graph-push.yml"
+    assert push.exists()
+    path.write_text(SOURCE.split("  main:")[0])
+    Project.open(tmp_path).generate()
+    assert not push.exists()

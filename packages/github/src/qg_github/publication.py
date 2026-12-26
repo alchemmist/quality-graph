@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import time
 import urllib.parse
 from collections import Counter
@@ -146,14 +147,16 @@ def _publish_completed_workflow_run(
     )
 
     def is_current() -> bool:
-        return (
-            _is_latest_run(port, event, number)
-            and _pull_request(port, number).head_sha == run.head_sha
-        )
+        return _is_latest_run(port, event, number) and _pull_request(port, number) == pull
 
     return _write_publication(
         port, graph, number, (model, effective_results), is_current=is_current
     )
+
+
+def _newer_dashboard(body: str, run_id: int, attempt: int) -> bool:
+    owner = re.search(r"Run `([0-9]{1,20})` attempt `([0-9]{1,20})` · head `[a-f0-9]+`\s*\Z", body)
+    return owner is not None and (int(owner[1]), int(owner[2])) > (run_id, attempt)
 
 
 def _write_publication(
@@ -166,6 +169,8 @@ def _write_publication(
 ) -> PublicationOutcome:
     model, effective_results = snapshot
     existing = find_managed_comment(port, number, DASHBOARD_MARKER)
+    if existing and _newer_dashboard(existing.body, model.run_id, model.run_attempt):
+        return PublicationOutcome(published=False)
     previous_labels = parse_label_state(existing.body) if existing is not None else frozenset()
     if effective_results is None and previous_labels:
         model = replace(model, managed_labels=tuple(sorted(previous_labels)))
@@ -215,14 +220,13 @@ def watch_workflow_run(
         return PublicationOutcome(published=False)
     nodes = tuple(DashboardNode.from_node(node) for node in projected.nodes)
     run = DashboardRun(event.id, event.attempt, pull.head_sha, event.url)
-    if not _publish_check(port, pending_dashboard(projected, run)):
+    if not _is_latest_run(port, event, number) or not _publish_check(
+        port, pending_dashboard(projected, run)
+    ):
         return PublicationOutcome(published=False)
 
     def is_current() -> bool:
-        return (
-            _is_latest_run(port, event, number)
-            and _pull_request(port, number).head_sha == run.head_sha
-        )
+        return _is_latest_run(port, event, number) and _pull_request(port, number) == pull
 
     while not publish_workflow_jobs(port, number, nodes, run, is_current=is_current):
         sleep(poll_interval)
@@ -299,6 +303,8 @@ def publish_workflow_jobs(
     if (len(statuses) < len(nodes) or run.attempt > 1) and _workflow_run_completed(port, run.id):
         return True
     existing = find_managed_comment(port, number, DASHBOARD_MARKER)
+    if existing and _newer_dashboard(existing.body, run.id, run.attempt):
+        return True
     previous_labels = parse_label_state(existing.body) if existing is not None else frozenset()
     model = live_dashboard(
         nodes,
@@ -525,23 +531,34 @@ def _pull_request(port: GitHubPort, number: int) -> PullRequestState:
 
 def _is_latest_run(port: GitHubPort, event: WorkflowRunEvent, number: int) -> bool:
     path = "/actions/workflows/quality-graph.yml/runs?event=pull_request"
+    seen: set[int] = set()
+    count = None
     for page in range(1, 11):
         response = JSON.object(
             port.request("GET", f"{path}&per_page={GITHUB_PAGE_SIZE}&page={page}"), "workflow runs"
         )
         runs = JSON.array(response.get("workflow_runs", []), "workflow runs")
-        matching = [
-            (run_id, JSON.integer(run.get("run_attempt", 1), "workflow run attempt"))
-            for value in runs
-            for run in (JSON.object(value, "workflow run"),)
-            if _run_has_pull(run, number)
-            if (run_id := JSON.optional_integer(run.get("id"), "workflow run id")) is not None
-        ]
+        total = JSON.optional_integer(response.get("total_count"), "workflow run count")
+        if page > 1 and total != count:
+            return False
+        count = total
+        if total is not None and len(runs) != min(GITHUB_PAGE_SIZE, total - len(seen)):
+            return False
+        matching = []
+        for value in runs:
+            run = JSON.object(value, "workflow run")
+            run_id = JSON.optional_integer(run.get("id"), "workflow run id")
+            if run_id is None or run_id in seen:
+                return False
+            seen.add(run_id)
+            if _run_has_pull(run, number):
+                matching.append(
+                    (run_id, JSON.integer(run.get("run_attempt", 1), "workflow run attempt"))
+                )
         if matching:
-            return (event.id, event.attempt) >= max(matching)
-        if len(runs) < GITHUB_PAGE_SIZE:
-            total = JSON.optional_integer(response.get("total_count"), "workflow run count")
-            return total is None or total <= (page - 1) * GITHUB_PAGE_SIZE + len(runs)
+            return (event.id, event.attempt) == max(matching)
+        if len(runs) < GITHUB_PAGE_SIZE or len(seen) == total:
+            return False
     return False
 
 

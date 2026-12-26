@@ -58,7 +58,11 @@ def configure_publication(
         "/pulls/42",
         {"head": {"sha": "a" * 40}, "base": {"sha": "d" * 40}},
     )
-    port.enqueue("GET", RUNS_PATH, {"workflow_runs": []})
+    port.enqueue(
+        "GET",
+        RUNS_PATH,
+        {"workflow_runs": [{"id": 10, "run_attempt": 1, "pull_requests": [{"number": 42}]}]},
+    )
     content = base64.b64encode(source.encode()).decode()
     port.enqueue("GET", f"/contents/qg.yaml?ref={'d' * 40}", {"content": content})
     comments = "/issues/42/comments?per_page=100&page=1"
@@ -246,31 +250,9 @@ def test_requested_event_does_not_finalize_after_becoming_superseded() -> None:
         RUNS_PATH,
         {"workflow_runs": [{"id": 11, "pull_requests": [{"number": 42}]}]},
     )
-    port.enqueue(
-        "GET",
-        JOBS_PATH,
-        {"jobs": [{"name": "Formatting", "status": "in_progress"}]},
-    )
-
-    check = {
-        "id": 100,
-        "external_id": "quality-graph:10:1",
-        "status": "in_progress",
-        "app": {"slug": "github-actions"},
-    }
-    port.enqueue(
-        "GET",
-        f"/commits/{'a' * 40}/check-runs?check_name=Quality%20Graph&filter=all&per_page=100",
-        {"check_runs": [check]},
-    )
-    port.enqueue("PATCH", "/check-runs/100", {})
     outcome = watch_workflow_run(port, event("requested"), sleep=lambda _: None)
 
-    assert (
-        "PATCH",
-        "/check-runs/100",
-        {"status": "completed", "conclusion": "cancelled"},
-    ) in port.requests
+    assert all(method == "GET" for method, _, _ in port.requests)
     assert outcome == PublicationOutcome(published=False)
     assert all("comments" not in request[1] for request in port.requests)
 
@@ -435,6 +417,9 @@ def test_delayed_rerun_watcher_cannot_reopen_a_completed_check() -> None:
         "status": "completed",
     }
     configure_publication(port, check_runs=[check])
+    port.responses["GET", RUNS_PATH] = [
+        {"workflow_runs": [{"id": 10, "run_attempt": 2, "pull_requests": [{"number": 42}]}]}
+    ]
     retry = event() | {"workflow_run": {**event()["workflow_run"], "run_attempt": 2}}
     assert not watch_workflow_run(port, retry).published
     assert all(method == "GET" for method, _, _ in port.requests)
@@ -805,8 +790,8 @@ def test_publisher_rejects_invalid_base_configuration_encoding() -> None:
         RUNS_PATH,
         {
             "workflow_runs": [
-                {"pull_requests": [{"number": 41}]},
-                {"pull_requests": [{"number": 42}]},
+                {"id": 9, "pull_requests": [{"number": 41}]},
+                {"id": 10, "pull_requests": [{"number": 42}]},
             ]
         },
     )
@@ -858,8 +843,8 @@ def test_watcher_stops_when_head_advances_before_next_run(successor: str) -> Non
         port.enqueue(
             "GET",
             RUNS_PATH,
-            {"workflow_runs": []},
-            {"workflow_runs": []},
+            {"workflow_runs": [{"id": 10, "run_attempt": 1, "pull_requests": [{"number": 42}]}]},
+            {"workflow_runs": [{"id": 10, "run_attempt": 1, "pull_requests": [{"number": 42}]}]},
             {"workflow_runs": [{"id": 11, "pull_requests": [{"number": 42}]}]},
         )
     if successor == "moved-again":
@@ -906,7 +891,11 @@ def test_completed_dashboard_rechecks_head_after_artifact_collection() -> None:
 def test_superseded_or_truncated_page_never_publishes(second: dict[str, int] | None) -> None:
     port = MemoryGitHubPort()
     port.enqueue("GET", "/pulls/42", {"head": {"sha": "a" * 40}, "base": {"sha": "d" * 40}})
-    port.enqueue("GET", RUNS_PATH, {"workflow_runs": [{"id": 20}] * 100})
+    port.enqueue(
+        "GET",
+        RUNS_PATH,
+        {"total_count": 101, "workflow_runs": [{"id": i} for i in range(120, 20, -1)]},
+    )
     runs: list[JsonValue] = []
     if second:
         runs.append({**second, "pull_requests": [{"number": 42}]})
@@ -919,6 +908,70 @@ def test_publication_stops_at_filtered_workflow_search_limit() -> None:
     port = MemoryGitHubPort()
     port.enqueue("GET", "/pulls/42", {"head": {"sha": "a" * 40}, "base": {"sha": "d" * 40}})
     for page in range(1, 11):
-        port.enqueue("GET", RUNS_PATH[:-1] + str(page), {"workflow_runs": [{"id": 20}] * 100})
+        port.enqueue(
+            "GET",
+            RUNS_PATH[:-1] + str(page),
+            {"workflow_runs": [{"id": i} for i in range(2000 - page * 100, 1900 - page * 100, -1)]},
+        )
     assert not publish_workflow_run(port, event("completed")).published
     assert len(port.requests) == 11
+
+
+@pytest.mark.parametrize("total", [101, 102])
+def test_pagination_drift_does_not_authorize_publication(total: int) -> None:
+    port = MemoryGitHubPort()
+    port.enqueue("GET", "/pulls/42", {"head": {"sha": "a" * 40}, "base": {"sha": "d" * 40}})
+    port.enqueue(
+        "GET",
+        RUNS_PATH,
+        {"total_count": total, "workflow_runs": [{"id": i} for i in range(400, 300, -1)]},
+    )
+    port.enqueue(
+        "GET",
+        RUNS_PATH[:-1] + "2",
+        {
+            "total_count": 102,
+            "workflow_runs": [{"id": 301}, {"id": 10, "pull_requests": [{"number": 42}]}],
+        },
+    )
+    assert not publish_workflow_run(port, event("completed")).published
+    assert len(port.requests) == 3
+
+
+def test_empty_run_list_cannot_authorize_writes() -> None:
+    port = MemoryGitHubPort()
+    port.enqueue("GET", "/pulls/42", {"head": {"sha": "a" * 40}, "base": {"sha": "d" * 40}})
+    port.enqueue("GET", RUNS_PATH, {"total_count": 0, "workflow_runs": []})
+    assert not publish_workflow_run(port, event("completed")).published
+    assert len(port.requests) == 2
+
+
+def test_stale_listing_cannot_replace_dashboard_of_later_run() -> None:
+    port = MemoryGitHubPort()
+    configure_publication(port)
+    port.enqueue("GET", "/actions/runs/10/artifacts?per_page=100&page=1", {"artifacts": []})
+    port.enqueue("GET", JOBS_PATH, {"jobs": []})
+    body = f"{marker('dashboard')}\n\nRun `11` attempt `1` · head `{'a' * 40}`\n"
+    port.responses["GET", "/issues/42/comments?per_page=100&page=1"] = [
+        [{"user": {"login": "github-actions[bot]"}, "id": 5, "body": body}]
+    ]
+    assert not publish_workflow_run(port, event("completed")).published
+    assert all(method == "GET" for method, _, _ in port.requests)
+
+
+def test_live_dashboard_does_not_overwrite_newer_owner() -> None:
+    port = MemoryGitHubPort()
+    port.enqueue("GET", JOBS_PATH, {"jobs": [{"name": "Formatting", "status": "in_progress"}]})
+    body = f"{marker('dashboard')}\n\nRun `11` attempt `1` · head `{'a' * 40}`\n"
+    port.enqueue(
+        "GET",
+        "/issues/42/comments?per_page=100&page=1",
+        [{"user": {"login": "github-actions[bot]"}, "id": 5, "body": body}],
+    )
+    assert publish_workflow_jobs(
+        port,
+        42,
+        (DashboardNode("format", "Formatting"),),
+        DashboardRun(10, 1, "a" * 40, "https://example.test/run/10"),
+    )
+    assert all(method == "GET" for method, _, _ in port.requests)
