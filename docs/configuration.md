@@ -107,6 +107,18 @@ before regenerating: the installed provider supplies the workflow template. Pin
 `runtime.publisher-action` to that revision and keep `runtime.action` unchanged. Run `qg generate`
 and `qg validate`, then merge the declaration and publisher workflow into the default branch.
 
+## GitHub dashboard link
+
+The publisher adds a `Quality Graph` link to the dashboard comment
+at the start of the PR description, or immediately under PR-Agent's `### **User description**`
+heading when present. It uses the PR's own web URL, including on GitHub Enterprise.
+The hidden `<!-- quality-graph:dashboard-link -->` marker lets the publisher refresh a
+recreated comment's link in place without moving neighboring links such as PR-Beta.
+
+The publisher rechecks the description before editing and skips conflicting edits. GitHub
+cannot make this read and write atomic. A later publication can restore a removed link.
+An edit failure does not invalidate the dashboard or its check.
+
 ## Hybrid GitHub publication (opt-in)
 
 Set `provider.configuration.runtime.publication: hybrid` and pin `runtime.publisher-action`
