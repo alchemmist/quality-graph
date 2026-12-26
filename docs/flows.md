@@ -239,6 +239,19 @@ At the Python interface, `Graph.operations` and `Graph.flows` retain the declara
 `Graph.for_flow(id)` resolves operation references to nodes for policy evaluation. Compile the
 original declaration; compiling a resolved flow is rejected to preserve trigger identity.
 
+## Push visibility on GitHub
+
+For push flows, `qg generate` also writes `quality-graph-push-check.yml`. Commit this workflow
+on the default branch. Its short-lived publisher reads the push run through the Actions API and
+writes `Quality Graph (push)` on the pushed SHA, linking to the run. It does not check out code,
+wait for production capacity or replace native job checks. Use the original push workflow for
+release handoff, not the publisher.
+
+Publication is asynchronous: the check appears after GitHub delivers `workflow_run` and starts
+the publisher. Reruns normally become visible at `in_progress` because GitHub does not send
+`requested` again. An hourly repair job revisits pushes updated within four hours (among runs
+created in the last 31 days, subject to GitHub's search limits) to recover missed completions.
+
 ## Updating a repository's own declaration
 
 The trusted publisher normally validates artifacts against the base-branch declaration. When

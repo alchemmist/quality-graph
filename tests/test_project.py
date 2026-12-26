@@ -15,7 +15,7 @@ def test_project_initializes_generates_and_validates_repository(tmp_path: Path) 
     assert project.graph.nodes[0].id == "quality"
     assert project.validate().current is False
     generated = project.generate()
-    assert len(generated.files) == 4
+    assert len(generated.files) == 5
     assert project.validate().current is True
 
     workflow = tmp_path / EXECUTION_WORKFLOW
@@ -47,6 +47,7 @@ def test_project_reports_every_missing_generated_file(tmp_path: Path) -> None:
         "missing generated file: .github/workflows/quality-graph.yml",
         "missing generated file: .github/workflows/quality-graph-push.yml",
         "missing generated file: .github/workflows/quality-graph-publish.yml",
+        "missing generated file: .github/workflows/quality-graph-push-check.yml",
         "missing generated file: .quality-graph/manifest.json",
     )
 
@@ -67,6 +68,7 @@ def test_generate_manages_prettier_ignore_without_replacing_user_rules(tmp_path:
         ".github/workflows/quality-graph.yml\n"
         ".github/workflows/quality-graph-push.yml\n"
         ".github/workflows/quality-graph-publish.yml\n"
+        ".github/workflows/quality-graph-push-check.yml\n"
         ".quality-graph/manifest.json\n"
         "# End Quality Graph generated files\n"
     )
@@ -90,6 +92,7 @@ def test_generate_replaces_its_existing_prettier_block_in_place(tmp_path: Path) 
         ".github/workflows/quality-graph.yml",
         ".github/workflows/quality-graph-push.yml",
         ".github/workflows/quality-graph-publish.yml",
+        ".github/workflows/quality-graph-push-check.yml",
         ".quality-graph/manifest.json",
         "# End Quality Graph generated files",
         "after",

@@ -11,6 +11,7 @@ from qg_github.compiler import (
     GENERATED_NOTICE,
     GRAPH_MANIFEST,
     PUBLICATION_WORKFLOW,
+    PUSH_CHECK,
     PUSH_WORKFLOW,
     compile_graph,
     event_projection,
@@ -38,6 +39,7 @@ def test_compiler_is_deterministic_and_emits_complete_contract() -> None:
         EXECUTION_WORKFLOW,
         PUSH_WORKFLOW,
         PUBLICATION_WORKFLOW,
+        PUSH_CHECK,
         GRAPH_MANIFEST,
     ]
     assert all(item.content.endswith("\n") for item in first.files)
@@ -66,7 +68,7 @@ def test_generated_workflows_pass_standard_yaml_indentation() -> None:
         "truthy: {allowed-values: ['true', 'false', 'on']}}}"
     )
 
-    for path in (EXECUTION_WORKFLOW, PUSH_WORKFLOW, PUBLICATION_WORKFLOW):
+    for path in (EXECUTION_WORKFLOW, PUSH_WORKFLOW, PUBLICATION_WORKFLOW, PUSH_CHECK):
         problems = list(run_yamllint(generated()[str(path)], configuration, str(path)))
         assert problems == []
 
