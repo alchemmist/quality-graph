@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from examples.train.lease import Lane, transaction
+from examples.train.lease import Lane, Receipt, transaction
 
 from qg_github.compiler import compile_graph, event_projection
 from quality_graph_core.graph import Graph
@@ -73,7 +73,7 @@ def test_racing_ticks_and_deployment(tmp_path: Path) -> None:
     db.commit()
     db.close()
 
-    def tick(trigger: str) -> object:
+    def tick(trigger: str) -> str:
         with transaction(path) as lane:
             return lane.admit({"head_sha": "A", "trigger": trigger}, 0)["reason"]
 
@@ -83,7 +83,7 @@ def test_racing_ticks_and_deployment(tmp_path: Path) -> None:
     with transaction(path) as lane:
         assert lane.owner
         assert lane.admit({"head_sha": "C"}, 900)["reason"] == "busy"
-        receipt = {**lane.owner, "base_sha": "P", "artifact": {"id": 1}}
+        receipt: Receipt = {**lane.owner, "base_sha": "P", "artifact": {"id": 1}}
         lane.claim(receipt)
         assert lane.admit({"head_sha": "D"}, 1800)["reason"] == "busy"
         with pytest.raises(ValueError, match="changed"):
