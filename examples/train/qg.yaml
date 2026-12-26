@@ -1,0 +1,46 @@
+---
+version: 0
+provider:
+  name: github
+  configuration:
+    runtime:
+      action: alchemmist/quality-graph@16acf2f73af9e1c89d61e20758efe26c7fd74c1e
+    release-train:
+      repository: acme/demo
+      schedule: '7,22,37,52 * * * *'
+      workflow-dispatch: true
+      artifact: source
+profiles:
+  default:
+    runner: ubuntu-latest
+    setup:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: 'false'}
+operations:
+  verify:
+    run: git fsck --no-dangling
+  accept:
+    run: git diff --check "$QG_BASE_SHA" "$QG_HEAD_SHA"
+  package:
+    steps:
+      - run: git archive -o source.tar "$QG_HEAD_SHA"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.QG_ARTIFACT }}
+          path: source.tar
+          if-no-files-found: error
+dags:
+  quality:
+    verify: {}
+flows:
+  review:
+    trigger: pull-request
+    presentation: github-pr
+    dag: quality
+  release:
+    trigger: release-train
+    dag: quality
+    selection: full
+    nodes:
+      accept: {after-required: true}
+      package: {needs: [accept]}

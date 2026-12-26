@@ -1,0 +1,60 @@
+---
+name: Publish train
+on:
+  workflow_run:
+    workflows: ['Quality Graph (release train)']
+    types: [completed]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  publish:
+    if: >-
+      github.repository == 'acme/demo' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/quality-graph-train.yml' &&
+      github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+      github.event.workflow_run.run_attempt == 1 &&
+      contains(fromJSON('["schedule","workflow_dispatch"]'), github.event.workflow_run.event) &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$RUN"
+          gh api --paginate "$api/attempts/1/jobs" --jq '.jobs[]' | jq -s -e '
+            any(.[]; .name == "qg-verified" and .conclusion == "success")
+            and all(.[]; .conclusion == "success")' >/dev/null
+          gh api --method GET "$api/artifacts" -f name=qg-candidate-1 |
+            jq -e '.total_count == 1 and .artifacts[0].expired == false' >/dev/null
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name qg-candidate-1
+          sha=$(jq -r .workflow_run.head_sha "$GITHUB_EVENT_PATH")
+          gh api "repos/$GITHUB_REPOSITORY/contents/.quality-graph/manifest.json?ref=$sha" \
+            -H 'Accept: application/vnd.github.raw+json' > manifest.json
+          gh api --method GET "$api/artifacts" -f name="source-$RUN-1" > artifacts.json
+          jq -e --slurpfile event "$GITHUB_EVENT_PATH" --slurpfile manifest manifest.json \
+            --slurpfile files artifacts.json '
+            $event[0].workflow_run as $run | $files[0].artifacts[0] as $file |
+            .repository == env.GITHUB_REPOSITORY and .flow == "release" and
+            .trigger == $run.event and .run_id == env.RUN and .attempt == "1" and
+            .head_sha == $run.head_sha and .base_ref == ("refs/heads/" + $run.head_branch) and
+            (.base_sha | test("^[0-9a-f]{40}$")) and .graph_digest == $manifest[0].graphDigest and
+            $files[0].total_count == 1 and $file.expired == false and
+            .artifact == ($file | {id,name,digest}) and
+            .artifact.name == ("source-" + env.RUN + "-1")' candidate.json >/dev/null
+          id=$(jq -r .artifact.id candidate.json)
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > source.zip
+          digest=$(jq -r '.artifact.digest | ltrimstr("sha256:")' candidate.json)
+          echo "$digest  source.zip" | sha256sum -c -
+      - name: Claim and submit to adopter's idempotent deployment service
+        env:
+          ENDPOINT: ${{ vars.QG_PUBLISHER }}
+          TOKEN: ${{ secrets.QG_PUBLISH_TOKEN }}
+        run: |
+          curl --proto '=https' --fail --silent --show-error -H "Authorization: Bearer ${TOKEN:?}" \
+            -F receipt=@candidate.json -F archive=@source.zip "${ENDPOINT:?}"

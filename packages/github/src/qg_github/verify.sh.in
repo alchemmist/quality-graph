@@ -1,0 +1,4 @@
+api="repos/$GITHUB_REPOSITORY/actions/runs"
+gh api --method GET "$api/$GITHUB_RUN_ID/artifacts" -f name="$ARTIFACT" > artifacts.json
+jq -e '.total_count == 1 and (.artifacts[0] | .name == env.ARTIFACT and .expired == false and (.id > 0) and (.digest | test("^sha256:[0-9a-f]{64}$")))' artifacts.json >/dev/null
+jq '. + {base_sha:env.BASE, artifact:(input.artifacts[0] | {name,id,digest})}' request.json artifacts.json > candidate.json
