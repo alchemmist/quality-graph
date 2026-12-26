@@ -1,0 +1,143 @@
+# GitHub release trains
+
+Use a release train (v0.2.24+) when verification and deployment take longer than the interval
+between merges. Keep selective PR checks immediate. Instead of starting production checks on
+each push, verify one snapshot of the protected default branch at a time.
+
+Suppose production is at **P**. A tick admits **P → A**. While A is being checked, B and C
+merge. A later tick sees a busy lane, even if verification has finished and the publisher is
+still deploying A. Once production confirms A and D and E have merged, the next candidate is
+**A → E**. A tick after E is deployed does no project setup if the branch has not changed.
+
+This is not a debounce or a deployment service. QG generates the workflows and checks evidence.
+You provide an authenticated state resolver, persistent lock, deployment service and recovery
+process. If you only need a status for each push, use [push visibility](flows.md#push-visibility-on-github).
+A [scheduled PR publisher](configuration.md#choosing-a-github-pr-publisher) does not start verification.
+
+## Configure the flow
+
+Replace `acme/demo` with the canonical repository. The following complete declaration checks
+Git history and packages a source archive. Replace those operations with your own checks and
+immutable bundle. Use a release pin supporting trains.
+
+```yaml
+version: 0
+provider:
+  name: github
+  configuration:
+    runtime:
+      action: alchemmist/quality-graph@QG_RELEASE_SHA
+    release-train:
+      repository: acme/demo
+      schedule: '7,22,37,52 * * * *'
+      workflow-dispatch: true
+      artifact: source
+profiles:
+  default:
+    runner: ubuntu-latest
+    setup:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: 'false'}
+operations:
+  verify:
+    run: git fsck --no-dangling
+  accept:
+    run: git diff --check "$QG_BASE_SHA" "$QG_HEAD_SHA"
+  package:
+    steps:
+      - run: git archive -o source.tar "$QG_HEAD_SHA"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.QG_ARTIFACT }}
+          path: source.tar
+          if-no-files-found: error
+dags:
+  quality:
+    verify: {}
+flows:
+  review:
+    trigger: pull-request
+    presentation: github-pr
+    dag: quality
+  release:
+    trigger: release-train
+    dag: quality
+    selection: full
+    nodes:
+      accept: {after-required: true}
+      package: {needs: [accept]}
+```
+
+- Pair `trigger: release-train` with `provider.configuration.release-train`. Supply `repository`,
+  `artifact` (a name prefix), and at least one of `schedule` or `workflow-dispatch: true`.
+  The schedule accepts one UTC minute list repeated hourly, at least five minutes apart including
+  across the hour. GitHub may delay or drop ticks. An obsolete event fails preflight rather than
+  checking out a different tip. There is no replay of missed ticks.
+- Omit the old push flow if the train replaces it. Use graph dependencies, no `concurrency` lane,
+  no PR presentation and no remaining decisions. Reserve `qg-admit` and `qg-verified` as job IDs.
+  [Full selection](configuration.md#flow-selection) removes change routing, not differential analysis.
+- Run `qg generate` and `qg validate`. Commit the generated `quality-graph-train.yml` workflow,
+  manifest and other generated changes alongside the declaration. Protect these files with review.
+
+## Protect admission
+
+Restrict the `qg-admission` GitHub environment to the protected default branch, excluding tags.
+Set its `QG_RESOLVER` variable to an HTTPS endpoint and `QG_LEASE_TOKEN` secret to an
+admission-only bearer token. Do not expose it to project jobs. Restrict self-hosted runner groups
+to the trusted workflow and ref. For a profile shared with PRs, replace push-only routing with
+an explicit hosted fallback, for example:
+
+```yaml
+runner: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.TRAIN_RUNNERS == 'enabled' && 'trusted-build' || 'ubuntu-latest' }}
+```
+
+The hosted preflight checks repository, fork status, protected default ref, trigger, attempt and
+workflow SHA. It verifies the current branch tip before requesting admission. There is no caller
+supplied SHA. Disable the workflow to pause admissions; disable the runner variable to fall back
+to hosted jobs. Neither replaces the lock.
+
+## Implement the resolver
+
+Seed one persistent lane per repository and production target with an independently confirmed
+deployed SHA. Bootstrap the first deployment separately. Never infer deployment from a tag,
+a successful build or the latest push. See the [SQLite transaction and state machine](https://github.com/alchemmist/quality-graph/blob/main/examples/train/lease.py)
+and [handler responsibilities](https://github.com/alchemmist/quality-graph/tree/main/examples/train).
+
+1. Authenticate the POST and verify the live run, actor, protected branch and deployment state.
+   The request contains string fields `repository`, `flow`, `trigger`, `base_ref`, `head_sha`,
+   `graph_digest`, `run_id` and `attempt`. Reject replay or contradictory evidence.
+1. Read and update the lease **in one transaction** across ticks and dispatches. Commit before
+   returning HTTP 200 with `request` (the exact echoed object), `base_sha` (40 lowercase hex
+   characters) and `reason`. Missing or unavailable state must be an error, not `unchanged`.
+1. Return `admitted` only after reserving the lane for that run. `busy`, `unchanged`,
+   `quality-failed` and `retry-exhausted` skip project jobs. Inspect the summary and
+   `qg-admission-1` artifact. A green no-op must never authorize publication.
+
+QG verifies that the admitted head is ahead of the deployed base. Investigate unknown history,
+rollback or force-push rather than resetting the baseline. Direct `actions/checkout` steps get
+full history and the event SHA; omit `ref` and `repository` overrides. Replace `github.event.before`
+with `QG_BASE_SHA`. Use `QG_HEAD_SHA` for the other end of coverage, mutation and performance
+comparisons. Include both SHAs in range-sensitive cache keys and reports.
+
+## Publish and recover
+
+Upload the bundle as `QG_ARTIFACT` (`<prefix>-<run_id>-<attempt>`). Only after admitted jobs,
+acceptance and packaging succeed does `qg-verified` look up the exact unexpired artifact and
+emit `qg-candidate-1`. The receipt binds the request and base SHA to the artifact name, ID and
+digest. It is not proof of deployment.
+
+Use the separate [workflow_run publisher example](https://github.com/alchemmist/quality-graph/blob/main/examples/train/publisher.yml).
+Adapt its repository, flow, prefix and protected `production` environment. Validate the source
+workflow, event, successful attempt, candidate manifest, receipt and downloaded archive digest.
+Compare the receipt against the **current lease and deployment**, not today's branch tip.
+Claim the exact bundle before side effects. Keep production credentials outside verification.
+
+- **Quality failure or unknown cause:** block automatic retries of that head. Use a fresh,
+  authorized dispatch to recheck, not **Re-run jobs**. Only attempt 1 is eligible.
+- **Infrastructure failure:** the example coordinator permits two automatic retries. Reconcile
+  terminal failures and cancellations independently. After six hours the example allows recovery
+  only with confirmation that verification ended without a candidate. Time alone never unlocks it.
+- **Deployment interrupted:** retain the lease and retry the same verified bytes idempotently.
+  If artifacts expire, recover a digest-matching copy or fence the old publisher and reconcile
+  production before authorizing a rebuild. Advance the baseline only on independent confirmation.
+  A release notes failure after confirmation does not undo deployment.

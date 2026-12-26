@@ -48,4 +48,8 @@ run only affected checks on pull requests, then run every check on main. For exa
 keep both test jobs as prerequisites for coverage, but replace diff coverage with a full
 baseline on main. Available since v0.2.21.
 
+On GitHub, [choose how PR results are published](configuration.md#choosing-a-github-pr-publisher),
+[track queued pushes](flows.md#push-visibility-on-github), or [verify a release train](release-trains.md)
+without rebuilding every intermediate commit.
+
 [Get started →](quickstart.md)

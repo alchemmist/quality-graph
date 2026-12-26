@@ -71,8 +71,9 @@ flow runs exactly its explicitly selected checks, concurrently by default. Autho
 every applicable post-merge check and leave diff-only checks in the PR flow. `dependencies: graph`
 can opt a push flow into a DAG. Parallel execution still respects the provider's capacity limits.
 
-The GitHub compiler currently supports at most one PR flow and one push flow, with arbitrary
-flow IDs. PR and main flows can be omitted. Push branches
+GitHub supports at most one flow per trigger: `pull-request`, `push` and
+[release-train](release-trains.md). Flow IDs are arbitrary. Omit a trigger to disable it;
+a train does not implicitly create a push workflow. Push branches
 are explicit literal branch names, not wildcard patterns. The PR trigger targets the configured
 default branch. Explicit PR workflows do not include the legacy manual-dispatch trigger.
 
@@ -183,6 +184,26 @@ An inactive check needs no result artifact. An unexpected skip on the selected p
 is not a pass. If `lint` fails, `test` is blocked and the gate stays failed; the
 inactive `format` path cannot rescue it.
 
+## Reading the PR dashboard
+
+As of v0.2.24 the rows and approval controls follow the current run's selected path. For example,
+if a web-only change selects `web-test` but not `api-test`, the dashboard shows `web-test`
+even while it waits for a runner. It does not show `api-test` as passed or skipped. The native
+Actions view still shows the generated jobs, including the planner and inactive branches.
+
+- **Determining checks…**: routing is incomplete. Already selected checks can appear while
+  the publisher waits for another decision. Do not infer the final scope from this snapshot.
+- **No checks selected.**: routing resolved without selecting a check. This differs from a
+  missing result for a job that should have run.
+- **Blocked by upstream failure**: inspect the failed prerequisite before rerunning a dependent.
+- **Could not determine all checks. See the workflow run.**: inspect the completed planner or
+  decision steps and the aggregate summary. Do not approve a missing check as a workaround.
+
+The publisher uses the run's revision and attempt, not a new diff against a moving branch.
+After a base change, obtain a matching run; refreshing publication does not re-execute the DAG.
+[Publication mode](configuration.md#choosing-a-github-pr-publisher) affects how quickly the
+comment catches up, not which checks are required.
+
 ## Presentation and result identity
 
 `presentation` is an adapter selector: `none` (default), or `github-pr`. These are scalar
@@ -251,6 +272,17 @@ Publication is asynchronous: the check appears after GitHub delivers `workflow_r
 the publisher. Reruns normally become visible at `in_progress` because GitHub does not send
 `requested` again. An hourly repair job revisits pushes updated within four hours (among runs
 created in the last 31 days, subject to GitHub's search limits) to recover missed completions.
+
+The publisher runs on a hosted runner with `actions: read` and `checks: write`. It rereads
+GitHub's run metadata, verifies the workflow path, push event and source repository, then
+maps waiting states to `queued`. The check progresses to `in_progress` and finally reports the
+run conclusion. A newer attempt can update the same check; late events cannot move the same
+attempt backwards. Repair updates existing checks but does not backfill missing completed checks.
+
+If the check is absent, confirm that both `quality-graph-push.yml` and
+`quality-graph-push-check.yml` were committed, then inspect **Quality Graph Push Publisher**
+for permission errors. This check is not the [required PR aggregate](required-checks.md).
+For deployment from a pinned, periodically admitted snapshot, use [release trains](release-trains.md).
 
 ## Updating a repository's own declaration
 

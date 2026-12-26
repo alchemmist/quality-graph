@@ -1,5 +1,18 @@
 # Migrating an existing repository
 
+## Upgrade GitHub workflows from v0.2.23
+
+1. Upgrade `quality-graph-cli` and `quality-graph-github` together. Pin `runtime.action` and
+   any separate `runtime.publisher-action` to the release commit, not a moving tag.
+1. Keep the existing PR trigger. The [selected-check dashboard](flows.md#reading-the-pr-dashboard)
+   needs no new operation. Optionally select [hybrid publication](configuration.md#choosing-a-github-pr-publisher).
+1. Choose whether to keep checking each push or [move production verification to a train](release-trains.md).
+   Keeping push adds a [trusted status publisher](flows.md#push-visibility-on-github). Do not point
+   release automation at this status workflow. A train requires external state before enabling it.
+1. Run `qg generate` and `qg validate`. Review and commit `qg.yaml`, the generated workflows,
+   manifest, managed `.prettierignore` changes and any retired workflow deletions together.
+   Check the default branch after merge: publisher triggers do not activate from a PR branch.
+
 ## Rename the source specification
 
 Quality Graph accepts `qg.yaml` as its only source specification filename. Repositories using
