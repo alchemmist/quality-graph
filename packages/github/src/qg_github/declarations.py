@@ -12,6 +12,7 @@ import yaml
 
 from qg_github.artifacts import ArtifactError, DeclarationMismatchError, download_results
 from qg_github.compiler import EXECUTION_WORKFLOW, compile_graph, pr_contract
+from qg_github.decisions import path_plan
 from qg_github.fork_runs import UTC_SECOND
 from qg_github.github import GITHUB_PAGE_SIZE, GitHubError
 from qg_github.presentation import pr_presentation_graph
@@ -188,6 +189,25 @@ def _execution_jobs(
         message = "workflow attempt must be positive"
         raise ArtifactError(message)
     by_title = {node.title: node.id for node in graph.nodes}
+    plan = path_plan(graph.nodes)
+    required = set(expectation.node_ids)
+    if plan:
+        for node in plan.nodes.values():
+            del by_title[node.title]
+        by_title[plan.title] = plan.id
+        required.difference_update(plan.nodes)
+        required.add(plan.id)
+    selected = _physical_jobs(port, expectation, by_title, required)
+    if plan:
+        planner = selected.pop(plan.id)
+        for key in plan.nodes:
+            selected[key] = {**planner, "planned": True}
+    return selected
+
+
+def _physical_jobs(
+    port: GitHubPort, expectation: ArtifactExpectation, by_title: dict[str, str], required: set[str]
+) -> dict[str, dict[str, JsonValue]]:
     selected: dict[str, dict[str, JsonValue]] = {}
     copies: dict[str, dict[str, JsonValue]] = {}
     for attempt in range(expectation.run_attempt, 0, -1):
@@ -205,9 +225,9 @@ def _execution_jobs(
                 copies[node_id] = job
                 continue
             selected[node_id] = job
-        if expectation.node_ids <= selected.keys():
+        if required <= selected.keys():
             return selected
-    missing = ", ".join(sorted(expectation.node_ids - selected.keys()))
+    missing = ", ".join(sorted(required - selected.keys()))
     message = f"missing workflow job evidence for nodes: {missing}"
     raise ArtifactError(message)
 
