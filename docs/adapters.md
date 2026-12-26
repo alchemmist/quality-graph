@@ -47,7 +47,9 @@ results:
 ```
 
 SARIF levels map to notice, warning, and error. The adapter reads rule IDs, text or Markdown
-messages, partial fingerprints, and the first physical source location.
+messages, partial fingerprints, and the first physical source location. An explicit result
+level takes precedence. Without one, failures inherit the driver rule's default level by
+index or ID within the run, falling back to warning. Other result kinds default to notice.
 
 ## JUnit XML
 
@@ -62,7 +64,9 @@ A repository-relative testcase `file` attribute becomes a source location, enabl
 approvals. The location uses line 1 because JUnit producers do not share a line-number convention.
 Absolute paths and parent traversal are rejected. At most 10,000 findings and 100
 test traces are serialized; summary and metrics retain full failure counts, and notes
-state how many findings or traces were omitted.
+state how many findings or traces were omitted. Repeated failures retain separate finding IDs.
+If a suite declares more failures and errors than its testcases document, the adapter rejects
+the incomplete report rather than treating missing failures as passing tests.
 
 Reports must exist inside the repository workspace and remain below 10 MiB. Missing,
 malformed, oversized, and traversal reports create adapter failures rather than rewriting the

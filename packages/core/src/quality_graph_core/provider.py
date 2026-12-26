@@ -58,6 +58,7 @@ class GeneratedFile:
     path: PurePosixPath
     content: str
     overwrite_marker: str | None = None
+    json_marker: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)

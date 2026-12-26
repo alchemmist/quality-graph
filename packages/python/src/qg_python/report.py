@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 MAX_PATH = 4096
+MAX_REPORT_BYTES = 10 * 1024 * 1024
 
 type JsonValue = str | int | list[JsonValue] | dict[str, JsonValue]
 
@@ -79,6 +80,21 @@ def native_report(rule: str, findings: tuple[Finding, ...], scanned: int) -> dic
     items: list[JsonValue] = []
     annotations: list[JsonValue] = []
     occurrences: Counter[tuple[str, str]] = Counter()
+    result: dict[str, JsonValue] = {
+        "reportVersion": 0,
+        "status": "failed" if findings else "passed",
+        "summary": f"Scanned {scanned} files; found {len(findings)} violations.",
+        "metrics": [
+            {"label": "Files scanned", "value": str(scanned)},
+            {"label": "Findings found", "value": str(len(findings))},
+        ],
+        "findings": items,
+        "annotations": annotations,
+        "omittedFindings": len(findings),
+    }
+    if findings:
+        result["failureKind"] = "quality"
+    remaining = MAX_REPORT_BYTES - len(json.dumps(result)) - 1
     for item in findings[:10_000]:
         path = Path(item.path).absolute().relative_to(Path.cwd()).as_posix()
         if ".." in Path(path).parts or "\\" in path or len(path) > MAX_PATH:
@@ -96,23 +112,17 @@ def native_report(rule: str, findings: tuple[Finding, ...], scanned: int) -> dic
             "endColumn": item.column,
         }
         shared: dict[str, JsonValue] = {"message": item.message[:1000], "location": location}
-        items.append(
-            shared
-            | {"severity": "error", "ruleId": rule, "fingerprint": fingerprint, "id": fingerprint}
-        )
-        annotations.append(shared | {"level": "error"})
-    result: dict[str, JsonValue] = {
-        "reportVersion": 0,
-        "status": "failed" if findings else "passed",
-        "summary": f"Scanned {scanned} files; found {len(findings)} violations.",
-        "metrics": [
-            {"label": "Files scanned", "value": str(scanned)},
-            {"label": "Findings found", "value": str(len(findings))},
-        ],
-        "findings": items,
-        "annotations": annotations,
-        "omittedFindings": len(findings) - len(items),
-    }
-    if findings:
-        result["failureKind"] = "quality"
+        entry = shared | {
+            "severity": "error",
+            "ruleId": rule,
+            "fingerprint": fingerprint,
+            "id": fingerprint,
+        }
+        annotation = shared | {"level": "error"}
+        remaining -= len(json.dumps([entry, annotation]))
+        if remaining < 0:
+            break
+        items.append(entry)
+        annotations.append(annotation)
+    result["omittedFindings"] = len(findings) - len(items)
     return result
