@@ -2,10 +2,23 @@
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import TypedDict
+
+
+class Admission(TypedDict):
+    """Response returned by the admission endpoint."""
+
+    reason: str
+    request: dict[str, str]
+    base_sha: str
+
+
+Artifact = dict[str, str | int]
+Receipt = Mapping[str, str | Artifact]
 
 
 @dataclass
@@ -14,13 +27,13 @@ class Lane:
 
     deployed: str
     owner: dict[str, str] | None = None
-    artifact: dict[str, str | int] | None = None
+    artifact: Artifact | None = None
     last: str = ""
     failure: str = ""
     retries: int = 0
     deadline: int = 0
 
-    def admit(self, request: dict[str, str], now: int) -> dict[str, object]:
+    def admit(self, request: dict[str, str], now: int) -> Admission:
         """Caller authenticates the workflow and current protected tip before entry."""
         head = request["head_sha"]
         if self.owner:
@@ -53,7 +66,7 @@ class Lane:
         if self.owner and self.deadline <= now and terminal_without_candidate:
             self.failed(self.owner)
 
-    def claim(self, receipt: dict[str, object]) -> None:
+    def claim(self, receipt: Receipt) -> None:
         """After evidence validation, fence stale publishers and pin exact retry input."""
         artifact = receipt.get("artifact")
         if not self.owner or not isinstance(artifact, dict) or not artifact:
@@ -64,7 +77,7 @@ class Lane:
             raise ValueError("artifact changed")
         self.artifact = artifact.copy()
 
-    def confirmed(self, receipt: dict[str, object]) -> None:
+    def confirmed(self, receipt: Receipt) -> None:
         """Call only with an independent deployment acknowledgement."""
         if not self.artifact:
             raise ValueError("deployment not started")
