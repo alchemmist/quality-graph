@@ -11,23 +11,23 @@ export GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=1 FLOW=release GRAPH=example GITHUB_
 export GITHUB_OUTPUT=outputs GITHUB_STEP_SUMMARY=summary LEASE_TOKEN=test RESOLVER=https://example.com
 export ARTIFACT=source-123-1
 curl() {
-  jq '{request:.,base_sha:env.BASE,reason:env.REASON}' request.json > state.json
-  echo 200
+	jq '{request:.,base_sha:env.BASE,reason:env.REASON}' request.json >state.json
+	echo 200
 }
 gh() {
-  case "$*" in
-    */branches/main) jq -n '{protected:true,commit:{sha:env.GITHUB_SHA}}' ;;
-    */compare/*) jq -n '{status:"ahead",base_commit:{sha:env.BASE},merge_base_commit:{sha:env.BASE}}' ;;
-    */artifacts*) jq -n '{total_count:1,artifacts:[{expired:false,name:"source-123-1",id:1,digest:("sha256:" + ("a" * 64))}]}' ;;
-    *) return 1 ;;
-  esac
+	case "$*" in
+	*/branches/main) jq -n '{protected:true,commit:{sha:env.GITHUB_SHA}}' ;;
+	*/compare/*) jq -n '{status:"ahead",base_commit:{sha:env.BASE},merge_base_commit:{sha:env.BASE}}' ;;
+	*/artifacts*) jq -n '{total_count:1,artifacts:[{expired:false,name:"source-123-1",id:1,digest:("sha256:" + ("a" * 64))}]}' ;;
+	*) return 1 ;;
+	esac
 }
 export -f gh curl
-cat "$scripts/identity.sh.in" "$scripts/admit.sh.in" > admit.sh
-cat "$scripts/identity.sh.in" "$scripts/verify.sh.in" > verify.sh
+cat "$scripts/identity.sh.in" "$scripts/admit.sh.in" >admit.sh
+cat "$scripts/identity.sh.in" "$scripts/verify.sh.in" >verify.sh
 for reason in admitted quality-failed retry-exhausted busy; do
-  REASON=$reason bash admit.sh
-  test "$(jq -r .reason admission.json)" = "$reason"
+	REASON=$reason bash admit.sh
+	test "$(jq -r .reason admission.json)" = "$reason"
 done
 BASE=$GITHUB_SHA REASON=unchanged bash admit.sh
 if REASON=unchanged bash admit.sh; then exit 1; fi
