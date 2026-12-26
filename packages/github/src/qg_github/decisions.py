@@ -77,6 +77,8 @@ else:
     decision = event == condition["event"]
 """
 
+_GITHUB_AUTH_EXPRESSION = "${{ github.token }}"
+
 _CHANGED = """
 import base64, re, subprocess
 
@@ -95,7 +97,11 @@ credentials = "x-access-token:" + os.environ.pop("GH_TOKEN")
 encoded = base64.b64encode(credentials.encode()).decode()
 os.environ["AUTH"] = "Authorization: Basic " + encoded
 new_branch = event == "push" and base == "0" * 40
-refs = [head] if new_branch else [base, head]
+if event == "pull_request":
+    # Fetch through the base repository even for forks; diff only the event SHA.
+    refs = [base, f"refs/pull/{int(payload['number'])}/head"]
+else:
+    refs = [head] if new_branch else [base, head]
 subprocess.run(["git", "init", "--bare", "-q"], check=True)
 subprocess.run(["git", "--config-env=http.extraHeader=AUTH", "fetch", "--no-tags",
                 "--filter=blob:none", url, *refs], check=True)
@@ -122,7 +128,7 @@ def decision_job(title: str, condition: Mapping[str, JsonValue]) -> dict[str, Js
     }
     changed = "changed" in condition
     if changed:
-        environment.update({"GH_TOKEN": "${{ github.token }}"})
+        environment["GH_TOKEN"] = _GITHUB_AUTH_EXPRESSION
     output = "steps.evaluate.outputs.decision"
     steps: list[JsonValue] = [
         {

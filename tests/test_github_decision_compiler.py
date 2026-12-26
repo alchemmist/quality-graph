@@ -202,6 +202,7 @@ def commits(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str, str]:
     git("add", ".")
     git("commit", "-m", "head")
     head = git("rev-parse", "HEAD").decode().strip()
+    git("update-ref", "refs/pull/42/head", head)
     return server.as_uri(), base, head
 
 
@@ -229,7 +230,7 @@ def test_changed_uses_merge_base_for_pr_but_exact_range_for_push(
     payload = tmp_path / "event.json"
     payload.write_text(
         json.dumps(
-            {"pull_request": {"base": {"sha": base}, "head": {"sha": head}}}
+            {"number": 42, "pull_request": {"base": {"sha": base}, "head": {"sha": head}}}
             if event == "pull_request"
             else {"before": base, "after": head}
         )
