@@ -25,10 +25,12 @@ from qg_github.dashboard import (
     pending_dashboard,
     render_dashboard,
 )
+from qg_github.decisions import path_plan
 from qg_github.declarations import read_pr_results
 from qg_github.github import GITHUB_PAGE_SIZE, GitHubError, GitHubPort
 from qg_github.labels import label_state_marker, parse_label_state, reconcile_labels
 from qg_github.presentation import pr_presentation_graph
+from qg_github.routing import decision_outcome
 from quality_graph_core.graph import Graph
 from quality_graph_core.json_values import JSON
 from quality_graph_core.policy import ApprovalTarget, effective_graph
@@ -37,9 +39,7 @@ from quality_graph_core.result import ControlKind, FailureKind, JsonValue, Prove
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from qg_github.dashboard import DashboardRow
     from qg_github.declarations import Execution
-    from qg_github.routing import Routing
     from quality_graph_core.result import Result
 
 PUBLISH_POLL_INTERVAL_SECONDS = 30.0
@@ -57,6 +57,7 @@ class WorkflowRunEvent:
     pull_head_sha: str | None
     url: str
     pull_request: int | None
+    pull_base_sha: str | None = None
 
     @classmethod
     def from_value(cls, value: JsonValue) -> WorkflowRunEvent:
@@ -66,9 +67,13 @@ class WorkflowRunEvent:
         pulls = JSON.array(run.get("pull_requests", []), "workflow pull requests")
         pull_number: int | None = None
         pull_head: str | None = None
+        pull_base = None
         if len(pulls) == 1:
             pull = JSON.object(pulls[0], "workflow pull request")
             pull_number = JSON.optional_integer(pull.get("number"), "pull request number")
+            base = pull.get("base")
+            if isinstance(base, dict):
+                pull_base = JSON.optional_string(base.get("sha"), "pull request base SHA")
             head = pull.get("head")
             if isinstance(head, dict):
                 pull_head = JSON.optional_string(head.get("sha"), "pull request head SHA")
@@ -81,6 +86,7 @@ class WorkflowRunEvent:
             pull_head,
             JSON.string(run.get("html_url"), "workflow run URL"),
             pull_number,
+            pull_base,
         )
 
 
@@ -91,6 +97,12 @@ class PullRequestState:
     number: int
     head_sha: str
     base_sha: str
+
+    def matches(self, event: WorkflowRunEvent) -> bool:
+        """Reject events tied to an older head or base revision."""
+        return (
+            event.pull_head_sha or event.workflow_head_sha
+        ) == self.head_sha and event.pull_base_sha in (None, self.base_sha)
 
 
 @dataclass(frozen=True)
@@ -114,7 +126,7 @@ def publish_workflow_run(
     if number is None:
         return PublicationOutcome(published=False)
     pull = _pull_request(port, number)
-    if event.pull_head_sha is not None and event.pull_head_sha != pull.head_sha:
+    if not pull.matches(event):
         return PublicationOutcome(published=False)
     if not _is_latest_run(port, event, number):
         return PublicationOutcome(published=False)
@@ -207,7 +219,7 @@ def watch_workflow_run(
     if event.event != "pull_request" or event.action != start_action or number is None:
         return PublicationOutcome(published=False)
     pull = _pull_request(port, number)
-    if event.pull_head_sha is not None and event.pull_head_sha != pull.head_sha:
+    if not pull.matches(event):
         return PublicationOutcome(published=False)
     if not _is_latest_run(port, event, number):
         return PublicationOutcome(published=False)
@@ -218,7 +230,6 @@ def watch_workflow_run(
     projected = pr_presentation_graph(graph)
     if projected is None:
         return PublicationOutcome(published=False)
-    nodes = tuple(DashboardNode.from_node(node) for node in projected.nodes)
     run = DashboardRun(event.id, event.attempt, pull.head_sha, event.url)
     if not _is_latest_run(port, event, number) or not _publish_check(
         port, pending_dashboard(projected, run)
@@ -228,7 +239,7 @@ def watch_workflow_run(
     def is_current() -> bool:
         return _is_latest_run(port, event, number) and _pull_request(port, number) == pull
 
-    while not publish_workflow_jobs(port, number, nodes, run, is_current=is_current):
+    while not publish_workflow_jobs(port, number, projected, run, is_current=is_current):
         sleep(poll_interval)
     outcome = (
         _publish_completed_workflow_run(port, event, number, pull, graph)
@@ -237,27 +248,28 @@ def watch_workflow_run(
     )
     if not outcome.published:
         retire_pending_check(port, run.head_sha, run.id, run.attempt)
-        _mark_waiting_for_head(port, event, number, run)
+        _mark_waiting_for_revision(port, event, pull, run)
     return outcome
 
 
-def _mark_waiting_for_head(
-    port: GitHubPort, event: WorkflowRunEvent, number: int, run: DashboardRun
+def _mark_waiting_for_revision(
+    port: GitHubPort, event: WorkflowRunEvent, pull: PullRequestState, run: DashboardRun
 ) -> None:
     """Replace only this attempt's dashboard when the PR advances without a successor."""
-    head = _pull_request(port, number).head_sha
-    if head == run.head_sha:
+    number = pull.number
+    current = _pull_request(port, number)
+    if current == pull:
         return
     existing = find_managed_comment(port, number, DASHBOARD_MARKER)
     footer = f"Run `{run.id}` attempt `{run.attempt}` · head `{run.head_sha}`"
     if existing is None or not existing.body.rstrip().endswith(footer):
         return
-    if not _is_latest_run(port, event, number) or _pull_request(port, number).head_sha != head:
+    if not _is_latest_run(port, event, number) or _pull_request(port, number) != current:
         return
     body = (
         f"{label_state_marker(parse_label_state(existing.body))}\n\n"
         "## ⏳ Quality Graph — Waiting for GitHub Actions\n\n"
-        f"Current HEAD: `{head}`. No results yet for this commit.\n\n"
+        f"Current HEAD: `{current.head_sha}`. No results yet for this commit.\n\n"
         f"Previous run `{run.id}` attempt `{run.attempt}` was superseded."
     )
     write_managed_comment(port, number, DASHBOARD_MARKER, body, existing)
@@ -281,14 +293,18 @@ def retire_pending_check(port: GitHubPort, sha: str, run_id: int, attempt: int) 
 def publish_workflow_jobs(
     port: GitHubPort,
     number: int,
-    nodes: tuple[DashboardNode, ...],
+    nodes: tuple[DashboardNode, ...] | Graph,
     run: DashboardRun,
     *,
     is_current: Callable[[], bool] = lambda: True,
 ) -> bool:
     """Merge authoritative job lifecycle into the single live dashboard."""
+    graph = None
+    if isinstance(nodes, Graph):
+        graph = nodes
+        nodes = tuple(DashboardNode.from_node(node) for node in graph.nodes)
     jobs = _workflow_jobs(port, run.id)
-    selected = _workflow_node_jobs(nodes, jobs, run)
+    selected = _presentation_jobs(graph, nodes, jobs, run)
     statuses = {node_id: _workflow_job_status(job) for node_id, job in selected.items()}
     terminal = (
         run.attempt == 1
@@ -313,6 +329,8 @@ def publish_workflow_jobs(
         managed_labels=tuple(sorted(previous_labels)),
         job_urls=_workflow_job_urls(selected, run),
     )
+    if graph is not None:
+        model = _planned_dashboard(model, graph, selected, run)
     if not is_current():
         return True
     write_managed_comment(port, number, DASHBOARD_MARKER, render_dashboard(model), existing)
@@ -414,9 +432,10 @@ def _completed_dashboard(
         execution = read_pr_results(port, graph, expectation)
     except ArtifactError as error:
         nodes = tuple(DashboardNode.from_node(node) for node in graph.nodes)
-        selected = _workflow_node_jobs(nodes, _optional_workflow_jobs(port, run.id), run)
+        selected = _presentation_jobs(graph, nodes, _optional_workflow_jobs(port, run.id), run)
         statuses = {node_id: _fallback_status(job) for node_id, job in selected.items()}
         fallback = live_dashboard(nodes, statuses, run, job_urls=_workflow_job_urls(selected, run))
+        fallback = _planned_dashboard(fallback, graph, selected, run)
         return (
             replace(
                 fallback,
@@ -463,7 +482,8 @@ def _completed_dashboard(
     model = final_dashboard(
         graph, effective.results, run, job_urls=_workflow_job_urls(selected, run)
     )
-    return _summarize_execution(model, execution, effective.results)
+    model = _planned_dashboard(model, graph, selected, run)
+    return _summarize_execution(model, execution, effective.results, selected)
 
 
 def _fallback_status(job: Mapping[str, JsonValue]) -> ResultStatus:
@@ -474,7 +494,10 @@ def _fallback_status(job: Mapping[str, JsonValue]) -> ResultStatus:
 
 
 def _summarize_execution(
-    model: DashboardModel, execution: Execution, effective: Mapping[str, Result]
+    model: DashboardModel,
+    execution: Execution,
+    effective: Mapping[str, Result],
+    jobs: Mapping[str, Mapping[str, JsonValue]],
 ) -> tuple[DashboardModel, Mapping[str, Result] | None]:
     results = execution.results
     avoided = [key for key, result in results.items() if result.status is ResultStatus.SKIPPED]
@@ -483,23 +506,42 @@ def _summarize_execution(
         for key, result in effective.items()
         if result.status is ResultStatus.SKIPPED and key not in avoided
     ]
-    messages = []
+    diagnostics = []
     routing = execution.routing
     if routing.decisions:
         choices = [f"{key}={str(value).lower()}" for key, value in routing.decisions.items()]
-        messages.append("Decisions: " + ", ".join(choices) + ".")
+        diagnostics.append("Decisions: " + ", ".join(choices) + ".")
     if routing.inactive:
-        messages.append("Inactive nodes: " + ", ".join(sorted(routing.inactive)) + ".")
+        diagnostics.append("Inactive nodes: " + ", ".join(sorted(routing.inactive)) + ".")
     if routing.blocked:
-        messages.append("Blocked by upstream failure: " + ", ".join(sorted(routing.blocked)) + ".")
-    if execution.routing_jobs:
-        model = replace(model, rows=tuple(_routed_row(row, routing) for row in model.rows))
+        diagnostics.append(
+            "Blocked by upstream failure: " + ", ".join(sorted(routing.blocked)) + "."
+        )
+    messages = []
     if avoided:
         messages.append("Authorized execution skip: " + ", ".join(avoided) + ".")
     if ran:
         messages.append("Result ignored; execution was not avoided: " + ", ".join(ran) + ".")
     if missing := execution.missing - routing.blocked:
+        model = replace(
+            model,
+            rows=tuple(
+                replace(
+                    row,
+                    status=ResultStatus.CANCELLED
+                    if jobs.get(row.node_id, {}).get("conclusion") == "cancelled"
+                    else row.status,
+                    metric="Missing result",
+                )
+                if row.node_id in missing
+                else row
+                for row in model.rows
+            ),
+        )
         messages.append(f"Missing result artifacts for nodes: {', '.join(sorted(missing))}.")
+    model = replace(model, check_summary=" ".join(diagnostics + messages))
+    if routing.blocked:
+        messages.append("Checks blocked by upstream failure.")
     if missing or routing.blocked:
         return replace(model, status=ResultStatus.FAILED, message=" ".join(messages)), None
     if messages:
@@ -507,15 +549,80 @@ def _summarize_execution(
     return model, effective
 
 
-def _routed_row(row: DashboardRow, routing: Routing) -> DashboardRow:
-    if row.node_id in routing.inactive:
-        return replace(row, metric="Inactive branch")
-    if row.node_id in routing.blocked:
-        return replace(row, metric="Blocked by upstream failure")
-    if row.node_id in routing.decisions:
-        outcome = str(routing.decisions[row.node_id]).lower()
-        return replace(row, status=ResultStatus.PASSED, metric=f"Decision: {outcome}")
-    return row
+def _presentation_jobs(
+    graph: Graph | None,
+    nodes: tuple[DashboardNode, ...],
+    jobs: tuple[JsonValue, ...],
+    run: DashboardRun,
+) -> dict[str, dict[str, JsonValue]]:
+    plan = path_plan(graph.nodes) if graph else None
+    if not plan:
+        return _workflow_node_jobs(nodes, jobs, run)
+    physical = tuple(node for node in nodes if node.node_id not in plan.nodes)
+    selected = _workflow_node_jobs((*physical, DashboardNode(plan.id, plan.title)), jobs, run)
+    planner = selected.pop(plan.id, None)
+    if planner:
+        for key in plan.nodes:
+            selected[key] = {**planner, "planned": True}
+    return selected
+
+
+def _planned_dashboard(
+    model: DashboardModel,
+    graph: Graph,
+    jobs: Mapping[str, Mapping[str, JsonValue]],
+    run: DashboardRun,
+) -> DashboardModel:
+    """Project job markers for display only; never use preview data for admission."""
+    nodes = {node.id: node for node in graph.nodes}
+    active: set[str] = set()
+    decisions: dict[str, bool] = {}
+    blocked: set[str] = set()
+    pending = failed = False
+    for key in graph.node_order():
+        node = nodes[key]
+        incoming = (
+            parent in active
+            and (parent not in node.ports or decisions.get(parent) == node.ports[parent])
+            for parent in node.needs
+        )
+        if not blocked.isdisjoint(node.needs) or any(
+            jobs.get(parent, {}).get("conclusion") in ("failure", "cancelled", "timed_out")
+            for parent in node.needs
+        ):
+            blocked.add(key)
+        if not (any(incoming) if node.join_active else all(incoming)):
+            continue
+        active.add(key)
+        if node.condition is not None:
+            job = jobs.get(key, {})
+            try:
+                decisions[key] = decision_outcome(key, job)
+            except ArtifactError:
+                if job.get("status") == "completed":
+                    failed = True
+                else:
+                    pending = True
+    visible = {key for key in active if nodes[key].condition is None}
+    rows = tuple(
+        replace(row, metric="Blocked by upstream failure") if row.node_id in blocked else row
+        for row in model.rows
+        if row.node_id in visible
+    )
+    message = model.message
+    if failed:
+        message = "Could not determine all checks. See the workflow run."
+    elif pending:
+        message = "Determining checks…"
+    elif not rows:
+        message = "No checks selected."
+    return replace(
+        model,
+        rows=rows,
+        message=message,
+        run_url=run.url,
+        control_groups=tuple(group for group in model.control_groups if group.node_id in visible),
+    )
 
 
 def _pull_request(port: GitHubPort, number: int) -> PullRequestState:
@@ -593,10 +700,12 @@ def _publish_check(port: GitHubPort, model: DashboardModel) -> bool:
         "head_sha": model.head_sha,
         "external_id": external_id,
         "status": "completed" if completed else "in_progress",
-        "details_url": next((row.summary_url.split("#", 1)[0] for row in model.rows), ""),
+        "details_url": next(
+            (row.summary_url.split("#", 1)[0] for row in model.rows), model.run_url
+        ),
         "output": {
             "title": "Quality Graph",
-            "summary": model.message,
+            "summary": model.check_summary or model.message,
         },
     }
     if completed:
@@ -669,9 +778,10 @@ def reconcile_publication(
         model, results = _completed_dashboard(port, projected, digest, pull, run)
     else:
         nodes = tuple(DashboardNode.from_node(node) for node in projected.nodes)
-        selected = _workflow_node_jobs(nodes, _workflow_jobs(port, run.id), run)
+        selected = _presentation_jobs(projected, nodes, _workflow_jobs(port, run.id), run)
         statuses = {node_id: _workflow_job_status(job) for node_id, job in selected.items()}
         model = live_dashboard(nodes, statuses, run, job_urls=_workflow_job_urls(selected, run))
+        model = _planned_dashboard(model, projected, selected, run)
     if _write_publication(
         port, projected, pull.number, (model, results), is_current=is_current
     ).published:

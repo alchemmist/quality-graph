@@ -124,8 +124,9 @@ def test_blocked_decision_keeps_diagnostics_and_gate_fails_even_after_approval(
         set_response(port, "/issues/42/comments?per_page=100&page=1", [comment])
     assert publish_workflow_run(port, event("completed")).status == ResultStatus.FAILED
     body = _body(port)
-    assert BLOCKED in body
-    assert body.count("| Blocked by upstream failure |") == 5
+    assert "Checks blocked by upstream failure." in body
+    assert "| Quick |" not in body
+    assert "| Deep |" not in body
     assert "Inactive branch" not in body
     assert "Missing result artifacts" not in body
     assert "See the lint report." in body

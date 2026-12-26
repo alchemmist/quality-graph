@@ -45,16 +45,11 @@ def test_dashboard_keeps_routing_separate_from_job_titles_status_and_metrics() -
     live = live_dashboard(nodes, {"gate": ResultStatus.PASSED}, run)
     for model in (pending_dashboard(graph, run), live, final):
         text = render_dashboard(model)
-        assert "| Routing |" in text
-        assert "| Decision |" in text
-        assert "| `gate` → `false` |" in text
-        assert "| Decision · `gate` → `true` |" in text
-        assert "| `nested` → `true` |" in text
-        assert "| `nested` → `false` |" in text
-        assert "| Active join · `fast`, `full`, `smoke` |" in text
+        assert "| Routing |" not in text
+        assert "| Decision |" not in text
         assert "private-branch" not in text
         assert "src/**" not in text
-    assert "✅ passed | Decision | Route: false |" in render_dashboard(final)
+    assert "✅ passed | Route: false |" in render_dashboard(final)
 
 
 def test_diagram_and_text_distinguish_named_edges_and_active_joins() -> None:
@@ -87,7 +82,7 @@ def test_active_join_can_itself_be_a_decision() -> None:
     )
     graph = Graph.from_yaml(source).for_flow("review")
     latest = DashboardNode.from_node(graph.nodes[-1])
-    assert latest.routing == "Decision · Active join · `fast`, `full`, `smoke`"
+    assert latest.title == "Ready"
     evidence = admitted(graph)
     del evidence["nested"]
     view = dependency_view(graph, evidence, {}, 100_000)
