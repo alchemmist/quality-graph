@@ -12,6 +12,10 @@ jobs and a complete pull-request quality experience. Checks remain ordinary comm
 and reusable actions: the project adds dependency-aware orchestration without hiding
 runners, logs, statuses, or retries.
 
+[One DAG for selective PR checks and full main verification](docs/flows.md#one-dag-for-selective-review-and-full-verification)
+lets you define dependencies once and override individual checks on main. See the example
+for version requirements, path-based routing and a gate that follows required checks.
+
 Every node can publish results through a portable protocol. Quality Graph validates
 those artifacts and turns them into Job Summaries, annotations, dashboards, labels,
 reruns, and authenticated approvals. Untrusted pull-request code runs without secrets
