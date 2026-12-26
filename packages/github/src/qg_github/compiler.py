@@ -677,12 +677,17 @@ def _execution_job(
         }
     )
     result_path = f"${{{{ runner.temp }}}}/quality-graph/{node.id}.json"
+    inputs = _collection_inputs(node, graph_digest, flow)
+    if (
+        not context.pull_request or (flow is not None and flow.presentation == "none")
+    ) and node.policy.blocking_severities != ("error",):
+        inputs["blocking-severities"] = ",".join(node.policy.blocking_severities)
     collect: dict[str, JsonValue] = {
         "name": f"Collect {node.title} result",
         "id": "quality-result",
         "if": "always()",
         "uses": configuration.runtime_action,
-        "with": _collection_inputs(node, graph_digest, flow),
+        "with": inputs,
     }
     upload: dict[str, JsonValue] = {
         "name": f"Upload {node.title} result",
@@ -726,10 +731,7 @@ def _execution_job(
         permissions.setdefault("pull-requests", "read")
         for step in commands:
             step["if"] = "steps.quality-gate.outputs.avoid != 'true'"
-        collect["with"] = {
-            **_collection_inputs(node, graph_digest, flow),
-            "execution-avoided": "${{ steps.quality-gate.outputs.avoid }}",
-        }
+        inputs["execution-avoided"] = "${{ steps.quality-gate.outputs.avoid }}"
     value: dict[str, JsonValue] = {
         "name": node.title,
         "runs-on": runner,
