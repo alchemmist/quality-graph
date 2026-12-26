@@ -166,6 +166,7 @@ def test_reconcile_attempt_uses_verified_job_history() -> None:
 @pytest.mark.parametrize(
     ("operation", "expected_event"),
     [
+        ("reconcile", "workflow_run"),
         ("reconcile", "schedule"),
         ("reconcile", "workflow_dispatch"),
         ("scheduled-command", "issue_comment"),
@@ -175,7 +176,11 @@ def test_runtime_requires_expected_default_branch_event(
     operation: str, expected_event: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     port = setup()
-    event = {"repository": {"full_name": port.repository, "default_branch": "main"}}
+    event: dict[str, JsonValue] = {
+        "repository": {"full_name": port.repository, "default_branch": "main"}
+    }
+    if expected_event == "workflow_run":
+        event.update({"action": "completed", "workflow_run": RUN})
     if operation == "scheduled-command":
         event.update(
             {"issue": {"number": 42, "pull_request": {}}, "comment": {"id": 1, "body": "/qg"}}
@@ -191,6 +196,13 @@ def test_runtime_requires_expected_default_branch_event(
     monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
     monkeypatch.setenv("GITHUB_EVENT_NAME", expected_event)
     assert main([operation]) == 0
+    if expected_event == "workflow_run":
+        assert port.requests[0][:2] == ("GET", OPEN)
+        for invalid in ({"action": "requested"}, {"workflow_run": {"event": "push"}}):
+            path.write_text(json.dumps(event | invalid))
+            with pytest.raises(ValueError, match="completed pull request"):
+                main([operation])
+        path.write_text(json.dumps(event))
     for name, value in (
         ("GITHUB_REF", "refs/heads/feature"),
         ("GITHUB_REPOSITORY", "other/repo"),
