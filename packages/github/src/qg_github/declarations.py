@@ -284,6 +284,8 @@ def _matched_jobs(
 
 def _copied_job(job: dict[str, JsonValue]) -> bool:
     """GitHub can create a new job record after the retained execution finished."""
+    if job.get("run_attempt") == 1 and job.get("conclusion") == "skipped":
+        return False
     created = job.get("created_at")
     completed = job.get("completed_at")
     return (
