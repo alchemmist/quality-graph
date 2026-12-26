@@ -494,9 +494,7 @@ def test_job_coordinator_preserves_previous_owned_labels() -> None:
     assert "WyJvbGQiXQ" in patch[2]["body"]
 
 
-def test_completed_event_downloads_results_and_publishes_success() -> None:
-    port = MemoryGitHubPort()
-    configure_publication(port)
+def configure_successful_results(port: MemoryGitHubPort) -> None:
     port.enqueue("GET", JOBS_PATH, {"jobs": []})
     format_archive = result_archive("format", "Formatting")
     lint_archive = result_archive("lint", "Lint")
@@ -517,6 +515,24 @@ def test_completed_event_downloads_results_and_publishes_success() -> None:
             "/actions/artifacts/2/zip": lint_archive,
         }
     )
+
+
+def test_completed_dashboard_rechecks_head_after_label_reconciliation() -> None:
+    port = MemoryGitHubPort()
+    configure_publication(port)
+    configure_successful_results(port)
+    for head in ("a", "b"):
+        port.enqueue("GET", "/pulls/42", {"head": {"sha": head * 40}, "base": {"sha": "d" * 40}})
+
+    assert not publish_workflow_run(port, event("completed")).published
+    assert any("/labels?" in path for _, path, _ in port.requests)
+    assert all(method == "GET" for method, _, _ in port.requests)
+
+
+def test_completed_event_downloads_results_and_publishes_success() -> None:
+    port = MemoryGitHubPort()
+    configure_publication(port)
+    configure_successful_results(port)
 
     outcome = publish_workflow_run(port, event("completed"))
 
