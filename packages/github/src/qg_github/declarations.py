@@ -3,73 +3,139 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import replace
+import re
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
+import yaml
+
 from qg_github.artifacts import ArtifactError, DeclarationMismatchError, download_results
-from qg_github.compiler import compile_graph, pr_contract
+from qg_github.compiler import EXECUTION_WORKFLOW, compile_graph, pr_contract
 from qg_github.fork_runs import UTC_SECOND
 from qg_github.github import GITHUB_PAGE_SIZE, GitHubError
 from qg_github.presentation import pr_presentation_graph
+from qg_github.routing import Routing, verify_routing
 from quality_graph_core.graph import Graph
+from quality_graph_core.json_values import JSON
 
 if TYPE_CHECKING:
     from qg_github.artifacts import ArtifactExpectation
     from qg_github.github import GitHubPort
+    from quality_graph_core.provider import GeneratedProject
     from quality_graph_core.result import JsonValue, Result
 
 MAX_DECLARATION_BYTES = 1_048_576
 
 
-def read_pr_results(
-    port: GitHubPort, graph: Graph, expectation: ArtifactExpectation
-) -> tuple[Graph, dict[str, Result]]:
-    """Verify run provenance while preserving the trusted checks and governance."""
-    expectation = _execution_expectation(port, graph, expectation)
-    try:
-        return graph, download_results(port, expectation)
-    except DeclarationMismatchError as mismatch:
-        try:
-            head = _head_declaration(port, expectation.head_sha)
-            compiled = compile_graph(head)
-            projected = pr_presentation_graph(head)
-        except (GitHubError, ValueError, TypeError) as error:
-            if isinstance(error, GitHubError) and error.throttled:
-                raise
-            raise mismatch from error
-        if projected is None or compiled.graph_digest == expectation.graph_digest:
-            raise
-        if not _preserves_required_checks(graph, projected):
-            message = (
-                "PR declaration changes existing required checks or governance; "
-                "update the trusted base declaration before accepting these results. "
-                f"Artifact diagnostic: {mismatch}"
-            )
-            raise DeclarationMismatchError(message) from mismatch
-        current = replace(
-            expectation,
-            graph_digest=compiled.graph_digest,
-            node_ids=frozenset(node.id for node in projected.nodes),
-            flow_id=projected.flow_id,
-            operation_ids={
-                node.id: node.operation_id
-                for node in projected.nodes
-                if node.operation_id is not None
-            },
+@dataclass(frozen=True)
+class Execution:
+    """Keep trusted job evidence separate from portable result artifacts."""
+
+    graph: Graph
+    results: dict[str, Result]
+    routing_jobs: dict[str, dict[str, JsonValue]]
+    routing: Routing
+
+    @property
+    def missing(self) -> set[str]:
+        """Require artifacts except for verified decisions and inactive jobs."""
+        return (
+            {node.id for node in self.graph.nodes}
+            - self.results.keys()
+            - self.routing.decisions.keys()
+            - self.routing.inactive
         )
-        current = _execution_expectation(port, projected, current)
-        return projected, download_results(port, current)
+
+
+def read_pr_results(
+    port: GitHubPort, graph: Graph, expectation: ArtifactExpectation, *, completed: bool = True
+) -> Execution:
+    """Verify run provenance while preserving the trusted checks and governance."""
+    mismatch: DeclarationMismatchError | None = None
+    if not completed or not _uses_routing(graph):
+        try:
+            return _execution(port, graph, expectation, routed=False)
+        except DeclarationMismatchError as error:
+            mismatch = error
+
+    projected, compiled = _verified_head(port, graph, expectation.head_sha, mismatch)
+    if mismatch is not None and compiled.graph_digest == expectation.graph_digest:
+        raise mismatch
+    routed = completed and _uses_routing(projected)
+    if routed:
+        _verify_workflow(port, expectation.head_sha, compiled)
+    current = replace(
+        expectation,
+        graph_digest=compiled.graph_digest,
+        node_ids=frozenset(node.id for node in projected.nodes),
+        flow_id=projected.flow_id,
+        operation_ids={
+            node.id: node.operation_id for node in projected.nodes if node.operation_id is not None
+        },
+    )
+    return _execution(port, projected, current, routed=routed)
+
+
+def _uses_routing(graph: Graph) -> bool:
+    return any(node.condition is not None or node.join_active for node in graph.nodes)
+
+
+def _verified_head(
+    port: GitHubPort, base: Graph, sha: str, mismatch: DeclarationMismatchError | None
+) -> tuple[Graph, GeneratedProject]:
+    """Compile head data against trusted checks even if no artifact carries a digest."""
+    try:
+        head = _head_declaration(port, sha)
+        compiled = compile_graph(head)
+        projected = pr_presentation_graph(head)
+        if projected is not None and _preserves_required_checks(base, projected):
+            return projected, compiled
+    except (RuntimeError, ValueError, TypeError, yaml.YAMLError) as error:
+        if isinstance(error, GitHubError) and error.throttled:
+            raise
+        if mismatch is not None:
+            raise mismatch from error
+        message = "PR head declaration could not be verified for routing"
+        raise ArtifactError(message) from error
+    message = (
+        "PR declaration changes existing required checks or governance; "
+        "update the trusted base declaration before accepting these results."
+    )
+    if mismatch is not None:
+        message += f" Artifact diagnostic: {mismatch}"
+    raise DeclarationMismatchError(message) from mismatch
+
+
+def _verify_workflow(port: GitHubPort, sha: str, compiled: GeneratedProject) -> None:
+    """Only trust decision step names emitted by the exact generated PR workflow."""
+    try:
+        workflow = _head_file(port, sha, str(EXECUTION_WORKFLOW))
+    except (RuntimeError, ValueError, TypeError) as error:
+        if isinstance(error, GitHubError) and error.throttled:
+            raise
+        message = "PR head workflow could not be verified for routing"
+        raise ArtifactError(message) from error
+    if not any(
+        item.path == EXECUTION_WORKFLOW and item.content == workflow for item in compiled.files
+    ):
+        message = "PR head workflow does not match the compiled PR declaration"
+        raise ArtifactError(message)
 
 
 def _preserves_required_checks(base: Graph, head: Graph) -> bool:
     """Allow additional nodes only when existing contracts remain identical."""
     required = {node.id for node in base.nodes}
     existing = tuple(node for node in head.nodes if node.id in required)
+    if any(set(node.needs) - required for node in existing):
+        return False
     return pr_contract(replace(head, nodes=existing)) == pr_contract(base)
 
 
 def _head_declaration(port: GitHubPort, sha: str) -> Graph:
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        message = "expected an immutable PR head SHA"
+        raise ValueError(message)
     return Graph.from_yaml(
         _head_file(port, sha, "qg.yaml"), lambda path: _head_file(port, sha, path)
     )
@@ -91,22 +157,45 @@ def _head_file(port: GitHubPort, sha: str, path: str) -> str:
     return decoded.decode()
 
 
-def _execution_expectation(
+def _execution(
+    port: GitHubPort, graph: Graph, expectation: ArtifactExpectation, *, routed: bool
+) -> Execution:
+    jobs: dict[str, dict[str, JsonValue]] = {}
+    if routed or expectation.run_attempt != 1:
+        try:
+            jobs = _execution_jobs(port, graph, expectation)
+        except RuntimeError as error:
+            if not routed or (isinstance(error, GitHubError) and error.throttled):
+                raise
+            message = "workflow job evidence for routing is unavailable"
+            raise ArtifactError(message) from error
+        expectation = replace(
+            expectation,
+            node_attempts={
+                key: JSON.integer(job["run_attempt"], "job attempt") for key, job in jobs.items()
+            },
+            node_conclusions={key: str(job["conclusion"]) for key, job in jobs.items()},
+        )
+    results = download_results(port, expectation)
+    routing = verify_routing(graph, jobs, results) if routed else Routing()
+    return Execution(graph, results, jobs if routed else {}, routing)
+
+
+def _execution_jobs(
     port: GitHubPort, graph: Graph, expectation: ArtifactExpectation
-) -> ArtifactExpectation:
+) -> dict[str, dict[str, JsonValue]]:
     if expectation.run_attempt < 1:
         message = "workflow attempt must be positive"
         raise ArtifactError(message)
-    if expectation.run_attempt == 1:
-        return expectation
     by_title = {node.title: node.id for node in graph.nodes}
-    attempts: dict[str, int] = {}
-    conclusions: dict[str, str] = {}
+    selected: dict[str, dict[str, JsonValue]] = {}
     copies: dict[str, dict[str, JsonValue]] = {}
     for attempt in range(expectation.run_attempt, 0, -1):
-        jobs = _attempt_jobs(port, expectation.workflow_run_id, attempt)
+        jobs = _attempt_jobs(
+            port, expectation.workflow_run_id, attempt if expectation.run_attempt > 1 else None
+        )
         for node_id, job in _matched_jobs(
-            jobs, by_title, attempts, expectation.workflow_run_id, attempt
+            jobs, by_title, selected, expectation.workflow_run_id, attempt
         ).items():
             previous = copies.get(node_id)
             if previous is not None and not _same_execution(previous, job):
@@ -115,25 +204,26 @@ def _execution_expectation(
             if _copied_job(job):
                 copies[node_id] = job
                 continue
-            attempts[node_id] = attempt
-            conclusions[node_id] = str(job["conclusion"])
-        if expectation.node_ids <= attempts.keys():
-            return replace(expectation, node_attempts=attempts, node_conclusions=conclusions)
-    message = "missing workflow job evidence for result artifacts"
+            selected[node_id] = job
+        if expectation.node_ids <= selected.keys():
+            return selected
+    missing = ", ".join(sorted(expectation.node_ids - selected.keys()))
+    message = f"missing workflow job evidence for nodes: {missing}"
     raise ArtifactError(message)
 
 
-def _attempt_jobs(port: GitHubPort, run_id: int, attempt: int) -> list[dict[str, JsonValue]]:
+def _attempt_jobs(port: GitHubPort, run_id: int, attempt: int | None) -> list[dict[str, JsonValue]]:
     jobs: list[dict[str, JsonValue]] = []
+    path = f"attempts/{attempt}/jobs?" if attempt is not None else "jobs?filter=all&"
     page = 1
     while True:
         response = port.request(
             "GET",
-            f"/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page={GITHUB_PAGE_SIZE}&page={page}",
+            f"/actions/runs/{run_id}/{path}per_page={GITHUB_PAGE_SIZE}&page={page}",
         )
         values = response.get("jobs") if isinstance(response, dict) else None
         if not isinstance(values, list) or any(not isinstance(job, dict) for job in values):
-            message = f"invalid workflow jobs response for attempt {attempt}"
+            message = f"invalid workflow jobs response for attempt {attempt or 1}"
             raise ArtifactError(message)
         jobs.extend(job for job in values if isinstance(job, dict))
         if len(values) < GITHUB_PAGE_SIZE:
@@ -144,7 +234,7 @@ def _attempt_jobs(port: GitHubPort, run_id: int, attempt: int) -> list[dict[str,
 def _matched_jobs(
     jobs: list[dict[str, JsonValue]],
     by_title: dict[str, str],
-    attempts: dict[str, int],
+    selected: dict[str, dict[str, JsonValue]],
     run_id: int,
     attempt: int,
 ) -> dict[str, dict[str, JsonValue]]:
@@ -152,7 +242,7 @@ def _matched_jobs(
     for job in jobs:
         name = job.get("name")
         node_id = by_title.get(name) if isinstance(name, str) else None
-        if node_id is None or node_id in attempts:
+        if node_id is None or node_id in selected:
             continue
         if node_id in matched:
             message = f"ambiguous workflow jobs for node {node_id} attempt {attempt}"
@@ -160,7 +250,9 @@ def _matched_jobs(
         matched[node_id] = job
         conclusion = job.get("conclusion")
         if (
-            job.get("run_id") != run_id
+            type(job.get("run_id")) is not int
+            or job.get("run_id") != run_id
+            or type(job.get("run_attempt")) is not int
             or job.get("run_attempt") != attempt
             or job.get("status") != "completed"
             or not isinstance(conclusion, str)

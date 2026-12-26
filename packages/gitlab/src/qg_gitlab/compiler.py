@@ -137,6 +137,9 @@ def execution_graphs(graph: Graph) -> tuple[tuple[str, str, Graph], ...]:
         result: list[tuple[str, str, Graph]] = []
         events: set[str] = set()
         for flow in graph.flows:
+            if any(node.condition is not None or node.join_active for node in flow.nodes):
+                message = "GitLab does not support decision nodes or active joins"
+                raise ValueError(message)
             if flow.trigger not in {"pull-request", "push"} or flow.trigger in events:
                 message = "GitLab supports at most one MR flow and one branch flow"
                 raise ValueError(message)
@@ -180,6 +183,11 @@ def graph_digest(graph: Graph) -> str:
     payload = asdict(graph)
     for node in (*payload["nodes"], *payload["operations"]):
         for field in ("after_script", "artifact_paths"):
+            if not node[field]:
+                del node[field]
+    placements = [node for flow in payload["flows"] for node in flow["nodes"]]
+    for node in (*payload["nodes"], *placements):
+        for field in ("condition", "ports", "join_active"):
             if not node[field]:
                 del node[field]
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))

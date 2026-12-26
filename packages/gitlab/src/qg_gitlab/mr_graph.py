@@ -29,7 +29,6 @@ NO_DIAGRAM_NOTICE = "_The diagram was omitted because it would not fit the note 
 MERMAID_START = "```" + "mermaid"
 MERMAID_END = "```"
 MERMAID_DIRECTION = "flowchart TD"
-MERMAID_ARROW = " --> "
 LISTING_HEADING = "Check dependencies"
 NO_RESULT_LABEL = "no result"
 DEPENDENCY_SEPARATOR = ", "
@@ -138,6 +137,35 @@ def diagram_label(title: str, node_id: str, native: str, effective: str) -> str:
     return f'"{_without_markup(f"{bounded}/{states}")}"'
 
 
+def _node_style(node: Node) -> tuple[str, str, str]:
+    """Choose a text prefix and matching Mermaid shape for the projected node."""
+    if node.condition is not None:
+        return "Decision · Active join" if node.join_active else "Decision", "{", "}"
+    if node.join_active:
+        return "Active join", "[[", "]]"
+    return "", "[", "]"
+
+
+@dataclass(frozen=True)
+class Dependency:
+    """Carry one dependency's identity and named port in both views."""
+
+    source: str
+    name: str
+    port: bool | None
+
+    @property
+    def arrow(self) -> str:
+        """Keep a false port distinct from an ordinary dependency."""
+        return " --> " if self.port is None else f" -->|{str(self.port).lower()}| "
+
+    @property
+    def text(self) -> str:
+        """Keep the edge label readable when the diagram does not fit."""
+        quoted = f"`{self.name}`"
+        return quoted if self.port is None else f"{quoted} → `{str(self.port).lower()}`"
+
+
 def job_link(job_url: str, label: str) -> str:
     """Return a validated job link, or nothing when GitLab gave no usable URL."""
     unsafe = frozenset(' \t\r\n"<>{}[]()\\')
@@ -158,11 +186,12 @@ class NodeState:
     """Hold the rendered, budget-relevant view of one projected check."""
 
     label: str
+    kind: str
     native: str
     effective: str
     link: str
     diagram: str
-    needed: tuple[str, ...]
+    needed: tuple[Dependency, ...]
 
 
 def _state(
@@ -177,15 +206,20 @@ def _state(
     effective = effective_label(result.status.value if result is not None else None)
     title = _single_line(node.title) or node.id
     label = names.get(node.id) or _single_line(_without_note_syntax(title))[:MAX_LISTING_TITLE]
+    kind, opening, closing = _node_style(node)
+    diagram = diagram_label(f"{kind}: {title}" if kind else title, node.id, native, effective)
     needed = tuple(
-        _single_line(names[dependency]) for dependency in node.needs if dependency in names
+        Dependency(dependency, names[dependency], node.ports.get(dependency))
+        for dependency in node.needs
+        if dependency in names
     )
     return NodeState(
         label=label,
+        kind=f" ({kind})" if kind else "",
         native=_without_note_syntax(native),
         effective=_without_note_syntax(effective),
         link=job_link(item.job_url, _without_markup(title)),
-        diagram=diagram_label(title, node.id, native, effective),
+        diagram=f"{opening}{diagram}{closing}",
         needed=needed,
     )
 
@@ -215,20 +249,9 @@ def _display_names(graph: Graph) -> dict[str, str]:
     }
 
 
-def _edges(graph: Graph) -> tuple[tuple[str, str], ...]:
-    """Keep only dependencies whose endpoints the event projection selected."""
-    selected = {node.id for node in graph.nodes}
-    return tuple(
-        (dependency, node.id)
-        for node in graph.nodes
-        for dependency in node.needs
-        if dependency in selected
-    )
-
-
 def _name_width(states: Mapping[str, NodeState]) -> int:
     """Measure the widest dependency name the listing could ever have to spell out."""
-    widest = max((len(name) for state in states.values() for name in state.needed), default=0)
+    widest = max((len(edge.text) for state in states.values() for edge in state.needed), default=0)
     return max(widest, LISTING_MIN_NAME)
 
 
@@ -244,6 +267,7 @@ def _entry_width(state: NodeState, name_width: int) -> int:
     return (
         ENTRY_WIDTH
         + len(state.label)
+        + len(state.kind)
         + len(state.link)
         + len(state.needed) * (name_width + LISTING_SPACER_WIDTH)
     )
@@ -276,12 +300,10 @@ def _fit_listing(
 
 def _entry_line(state: NodeState) -> str:
     """Render one listing entry: check, validated job link and dependency names."""
-    line = f"{LIST_PREFIX}{LIST_BOLD}{state.label}{LIST_BOLD}"
+    line = f"{LIST_PREFIX}{LIST_BOLD}{state.label}{LIST_BOLD}{state.kind}"
     if state.link:
         line = f"{line}{LIST_SEPARATOR}{state.link}"
-    dependencies = DEPENDENCY_SEPARATOR.join(
-        f"{DEPENDENCY_QUOTE}{name}{DEPENDENCY_QUOTE}" for name in state.needed
-    )
+    dependencies = DEPENDENCY_SEPARATOR.join(edge.text for edge in state.needed)
     detail = f"{NEEDS_LABEL}{dependencies}" if state.needed else NEEDS_NONE_LABEL
     return f"{line}: {detail}"
 
@@ -289,20 +311,19 @@ def _entry_line(state: NodeState) -> str:
 def _diagram_lines(
     order: tuple[str, ...],
     states: Mapping[str, NodeState],
-    edges: tuple[tuple[str, str], ...],
     nodes: int,
 ) -> tuple[str, ...]:
     """Emit one Mermaid statement per included check, then its included edges."""
-    included = frozenset(order[:nodes])
     identifiers = {node_id: node_identifier(node_id) for node_id in order[:nodes]}
     statements = [MERMAID_DIRECTION]
     statements.extend(
-        f"{identifiers[node_id]}[{states[node_id].diagram}]" for node_id in order[:nodes]
+        f"{identifiers[node_id]}{states[node_id].diagram}" for node_id in order[:nodes]
     )
     statements.extend(
-        f"{identifiers[source]}{MERMAID_ARROW}{identifiers[target]}"
-        for source, target in edges
-        if source in included and target in included
+        f"{identifiers[edge.source]}{edge.arrow}{identifiers[target]}"
+        for target in order[:nodes]
+        for edge in states[target].needed
+        if edge.source in identifiers
     )
     return tuple(statements)
 
@@ -342,7 +363,6 @@ class Projection:
 
     order: tuple[str, ...]
     states: Mapping[str, NodeState]
-    edges: tuple[tuple[str, str], ...]
     unproven: int
 
 
@@ -359,7 +379,7 @@ def _project(
         if node.id in evidence
     }
     unproven = len(graph.nodes) - len(states)
-    return Projection(tuple(states), states, _edges(graph), unproven)
+    return Projection(tuple(states), states, unproven)
 
 
 def _annotated(projection: Projection, nodes: int, statements: tuple[str, ...]) -> list[str]:
@@ -396,8 +416,8 @@ def _empty(projection: Projection) -> View:
 
 def _block(projection: Projection, listing: tuple[NodeState, ...], nodes: int) -> Frame:
     """Render the diagram for the first ``nodes`` checks plus the visible listing."""
-    order, states, edges = projection.order, projection.states, projection.edges
-    statements = _diagram_lines(order, states, edges, nodes) if nodes else ()
+    order, states = projection.order, projection.states
+    statements = _diagram_lines(order, states, nodes) if nodes else ()
     lines = [DEPENDENCY_HEADING, "", *_annotated(projection, nodes, statements)]
     lines.extend(_listed(listing, order))
     hidden = len(order) - len(listing)
