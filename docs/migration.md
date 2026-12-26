@@ -148,3 +148,43 @@ If you no longer publish, delete the workflow yourself: QG no longer manages or 
 Remove tag, manual and branch release flows, publishing operations and privileged profiles from
 `qg.yaml`. Keep PR and branch checks. Upgrade the packages and runtime together, then run
 `qg generate` and `qg validate`. Review the workflow diff before pushing any tags.
+
+## Replace duplicate PR and main DAGs
+
+If `review` and `main` already run the same checks, keep the review topology, including
+its decisions. First upgrade the compiler, provider and runtime to a compatible release
+with `selection` support. The v0.2.20 toolchain does not support this migration.
+
+1. Save the previous manifest for comparison. Move `flows.review.nodes` to `dags.quality`
+   without renaming checks. Keep deployment and publication outside the verification DAG.
+1. Reference `dag: quality` from both flows. Keep `review` selective. Set `selection: full`
+   on `main` and remove any `dependencies: none` setting.
+1. Compare implementations by logical ID. For example, set `overrides: {coverage: baseline}`
+   on main rather than declaring a second coverage node. Keep the two test producers in
+   the shared DAG. Move main-only jobs such as `accept` and `image` into `flows.main.nodes`.
+1. Set `after-required: true` on `accept` and `needs: [accept]` on `image`. Keep explicit
+   dependencies for any extra local prerequisites. Remove the now-unused main DAG.
+1. Generate and inspect both plans before merging:
+
+```bash
+qg generate
+qg validate
+jq '.flows | map_values([.nodes[] | {id, operation, needs}])' .quality-graph/manifest.json
+```
+
+For the [complete example](flows.md#one-dag-for-selective-review-and-full-verification),
+expect the following checks on review, excluding decision jobs:
+
+| Changed files | Review checks |
+| --- | --- |
+| `docs/intro.md` | `suite`, `audit` |
+| `build/config` | `suite`, `audit`, `build` |
+| `web/app.js` | `suite`, `audit`, `browser`, `build` |
+| `server/src/api.py` | `suite`, `audit`, `unit`, `integration`, `coverage` |
+| Both web and server source | All seven checks |
+
+Main always runs all seven checks, then `accept` and `image` if the required checks pass.
+`audit` is optional, so `accept` does not wait for it. Verify that `build` needs `browser`,
+`coverage` needs both test jobs, and `accept` lists the six blocking checks. No change
+selector should appear in the main workflow. If a route cannot be projected safely, see
+[full selection errors](troubleshooting.md#full-selection-rejects-a-route).
