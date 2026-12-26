@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
+from textwrap import indent
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from quality_graph_core.graph import FlowNode, Node
     from quality_graph_core.result import JsonValue
@@ -49,6 +51,10 @@ def dependency_condition(node: Node) -> str:
         active.append(edge)
     operator = " ||\n   " if node.join_active else " &&\n   "
     guards.append(f"({operator.join(active)})")
+    return _expression(node, guards)
+
+
+def _expression(node: Node, guards: list[str]) -> str:
     expression = DecisionScript("${{\n  " + " &&\n  ".join(guards) + "\n}}")
 
     if len(expression) > MAX_EXPRESSION_LENGTH:
@@ -79,7 +85,7 @@ else:
 
 _GITHUB_AUTH_EXPRESSION = "${{ github.token }}"
 
-_CHANGED = """
+_FETCH = """
 import base64, re, subprocess
 
 with open(os.environ["GITHUB_EVENT_PATH"]) as stream:
@@ -116,11 +122,15 @@ if new_branch:
     base = subprocess.check_output(["git", "mktree"], input=b"").decode().strip()
 if event == "pull_request":
     base = subprocess.check_output(["git", "merge-base", base, head]).decode().strip()
-paths = [":(top,glob)" + glob for glob in condition["changed"]]
+"""
+
+_DIFF = """paths = [":(top,glob)" + glob for glob in condition["changed"]]
 decision = bool(subprocess.check_output([
     "git", "diff", "--name-only", "--no-renames", "-z", base, head, "--", *paths
 ]))
 """
+
+_CHANGED = _FETCH + _DIFF
 
 _OUTPUT = """
 with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
@@ -162,3 +172,133 @@ def decision_job(title: str, condition: Mapping[str, JsonValue]) -> dict[str, Js
         "outputs": {"decision": "${{ steps.evaluate.outputs.decision }}"},
         "steps": steps,
     }
+
+
+_BATCH = (
+    """
+values = {}
+for key, condition in condition.items():
+"""
+    + indent(_DIFF, "    ")
+    + """    values[key] = decision
+with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+    for key, value in values.items():
+        print(key + "=" + str(value).lower(), file=stream)
+"""
+)
+
+_VALIDATE = """
+import json, os
+outputs = json.loads(os.environ["OUTPUTS"])
+for key in os.environ["EXPECTED"].split():
+    if outputs.get(key) not in ("true", "false"):
+        raise SystemExit("Missing or invalid changed output: " + key)
+"""
+
+
+@dataclass(frozen=True)
+class PathPlan:
+    """Physical job identity and logical predicates shared by compiler and publisher."""
+
+    id: str
+    title: str
+    nodes: dict[str, Node]
+
+    def job(self) -> dict[str, JsonValue]:
+        """Fetch only trusted repository refs; never check out or execute PR code."""
+        patterns = {key: dict(node.condition) for key, node in self.nodes.items() if node.condition}
+        steps: list[JsonValue] = [
+            {
+                "name": "Evaluate changed paths",
+                "id": "evaluate",
+                "shell": "python3 -I {0}",
+                "env": {
+                    "GH_TOKEN": _GITHUB_AUTH_EXPRESSION,
+                    "QG_CONDITION": json.dumps(patterns).replace("$", r"\u0024"),
+                },
+                "run": DecisionScript((_EVENT + _FETCH + _BATCH).strip()),
+            },
+            {
+                "name": "Validate changed outputs",
+                "shell": "python3 -I {0}",
+                "env": {
+                    "OUTPUTS": "${{ toJSON(steps.evaluate.outputs) }}",
+                    "EXPECTED": " ".join(patterns),
+                },
+                "run": DecisionScript(_VALIDATE.strip()),
+            },
+        ]
+        outputs: dict[str, JsonValue] = {}
+        for key in patterns:
+            output = f"steps.evaluate.outputs.{key}"
+            outputs[key] = "${{ " + output + " }}"
+            steps.extend(
+                {"name": f"Decision {key}: {port}", "if": f"{output} == '{port}'", "run": ":"}
+                for port in ("true", "false")
+            )
+        return {
+            "name": self.title,
+            "runs-on": "ubuntu-latest",
+            "permissions": {"contents": "read"},
+            "outputs": outputs,
+            "steps": steps,
+        }
+
+    def route(self, node: Node, job: dict[str, JsonValue]) -> None:
+        """Inline virtual decision edges, stopping at each real job boundary."""
+        needs: dict[str, None] = {}
+        guards = {"!cancelled() && !failure()": None}
+
+        def edge(child: Node, key: str) -> str:
+            if key in self.nodes:
+                needs[self.id] = None
+                guards[f"needs.{self.id}.result == 'success'"] = None
+                output = f"needs.{self.id}.outputs.{key}"
+                # Job outputs may be withheld after step validation. Force an expression
+                # error instead of treating a missing value as an unselected port.
+                valid = f"({output} == 'true' || {output} == 'false')"
+                guards[f"fromJSON({valid} && 'true' || 'invalid')"] = None
+                parent = self.nodes[key]
+                live = activation(parent) if parent.needs else "true"
+            else:
+                needs[key] = None
+                result = f"needs.{key}.result"
+                live = f"{result} == 'success'"
+                guards[f"({result} == 'skipped' || {live})"] = None
+                output = f"needs.{key}.outputs.decision"
+            if key not in child.ports:
+                return live
+            if key not in self.nodes:
+                valid = f"{output} == 'true' || {output} == 'false'"
+                guards[f"(needs.{key}.result == 'skipped' || {valid})"] = None
+            expected = str(child.ports[key]).lower()
+            return f"({live} && {output} == '{expected}')"
+
+        expressions: dict[str, str] = {}
+
+        def activation(child: Node) -> str:
+            if child.id in expressions:
+                return expressions[child.id]
+            operator = " || " if child.join_active else " && "
+            value = "(" + operator.join(edge(child, key) for key in child.needs) + ")"
+            if len(value) > MAX_EXPRESSION_LENGTH:
+                message = f"GitHub dependency expression too long for {node.id}; split the join"
+                raise ValueError(message)
+            expressions[child.id] = value
+            return value
+
+        active = activation(node)
+        job["needs"] = list(needs)
+        job["if"] = _expression(node, [*guards, active])
+
+
+def path_plan(nodes: Iterable[Node]) -> PathPlan | None:
+    """Keep singleton workflows unchanged and avoid user job/title collisions."""
+    all_nodes = tuple(nodes)
+    changed = {n.id: n for n in all_nodes if n.condition and "changed" in n.condition}
+    if len(changed) <= 1:
+        return None
+    title = "Quality Graph: changed paths"
+    while any(n.title == title for n in all_nodes):
+        title += " (planner)"
+    return PathPlan("qg_paths", title, changed)  # Underscores are reserved by the node schema.
