@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, cast
 
 from qg_github.approvals import approval_ledger
 from qg_github.artifacts import ArtifactError, ArtifactExpectation
-from qg_github.comments import find_managed_comment, upsert_managed_comment, write_managed_comment
+from qg_github.comments import find_managed_comment, write_managed_comment
 from qg_github.compiler import compile_graph
 from qg_github.dashboard import (
     DASHBOARD_MARKER,
@@ -26,7 +26,7 @@ from qg_github.dashboard import (
 )
 from qg_github.declarations import read_pr_results
 from qg_github.github import GITHUB_PAGE_SIZE, GitHubError, GitHubPort
-from qg_github.labels import parse_label_state, reconcile_labels
+from qg_github.labels import label_state_marker, parse_label_state, reconcile_labels
 from qg_github.presentation import pr_presentation_graph
 from quality_graph_core.graph import Graph
 from quality_graph_core.json_values import JSON
@@ -144,22 +144,33 @@ def _publish_completed_workflow_run(
         pull,
         run,
     )
-    if not _is_latest_run(port, event, number):
-        return PublicationOutcome(published=False)
-    return _write_publication(port, graph, number, model, effective_results)
+
+    def is_current() -> bool:
+        return (
+            _is_latest_run(port, event, number)
+            and _pull_request(port, number).head_sha == run.head_sha
+        )
+
+    return _write_publication(
+        port, graph, number, (model, effective_results), is_current=is_current
+    )
 
 
 def _write_publication(
     port: GitHubPort,
     graph: Graph,
     number: int,
-    model: DashboardModel,
-    effective_results: Mapping[str, Result] | None,
+    snapshot: tuple[DashboardModel, Mapping[str, Result] | None],
+    *,
+    is_current: Callable[[], bool],
 ) -> PublicationOutcome:
+    model, effective_results = snapshot
     existing = find_managed_comment(port, number, DASHBOARD_MARKER)
     previous_labels = parse_label_state(existing.body) if existing is not None else frozenset()
     if effective_results is None and previous_labels:
         model = replace(model, managed_labels=tuple(sorted(previous_labels)))
+    if not is_current():
+        return PublicationOutcome(published=False)
     if effective_results is not None:
         reconcile_labels(
             port,
@@ -168,7 +179,11 @@ def _write_publication(
             effective_results,
             previous_owned=previous_labels,
         )
-    comment = upsert_managed_comment(port, number, DASHBOARD_MARKER, render_dashboard(model))
+        if not is_current():
+            return PublicationOutcome(published=False)
+    comment = write_managed_comment(
+        port, number, DASHBOARD_MARKER, render_dashboard(model), existing
+    )
     _publish_check(port, model)
     return PublicationOutcome(published=True, status=model.status, comment_id=comment.id)
 
@@ -204,7 +219,10 @@ def watch_workflow_run(
         return PublicationOutcome(published=False)
 
     def is_current() -> bool:
-        return _is_latest_run(port, event, number)
+        return (
+            _is_latest_run(port, event, number)
+            and _pull_request(port, number).head_sha == run.head_sha
+        )
 
     while not publish_workflow_jobs(port, number, nodes, run, is_current=is_current):
         sleep(poll_interval)
@@ -215,7 +233,30 @@ def watch_workflow_run(
     )
     if not outcome.published:
         retire_pending_check(port, run.head_sha, run.id, run.attempt)
+        _mark_waiting_for_head(port, event, number, run)
     return outcome
+
+
+def _mark_waiting_for_head(
+    port: GitHubPort, event: WorkflowRunEvent, number: int, run: DashboardRun
+) -> None:
+    """Replace only this attempt's dashboard when the PR advances without a successor."""
+    head = _pull_request(port, number).head_sha
+    if head == run.head_sha:
+        return
+    existing = find_managed_comment(port, number, DASHBOARD_MARKER)
+    footer = f"Run `{run.id}` attempt `{run.attempt}` · head `{run.head_sha}`"
+    if existing is None or not existing.body.rstrip().endswith(footer):
+        return
+    if not _is_latest_run(port, event, number) or _pull_request(port, number).head_sha != head:
+        return
+    body = (
+        f"{label_state_marker(parse_label_state(existing.body))}\n\n"
+        "## ⏳ Quality Graph — Waiting for GitHub Actions\n\n"
+        f"Current HEAD: `{head}`. No results yet for this commit.\n\n"
+        f"Previous run `{run.id}` attempt `{run.attempt}` was superseded."
+    )
+    write_managed_comment(port, number, DASHBOARD_MARKER, body, existing)
 
 
 def retire_pending_check(port: GitHubPort, sha: str, run_id: int, attempt: int) -> None:
@@ -614,8 +655,9 @@ def reconcile_publication(
         selected = _workflow_node_jobs(nodes, _workflow_jobs(port, run.id), run)
         statuses = {node_id: _workflow_job_status(job) for node_id, job in selected.items()}
         model = live_dashboard(nodes, statuses, run, job_urls=_workflow_job_urls(selected, run))
-    if is_current():
-        _write_publication(port, projected, pull.number, model, results)
+    if _write_publication(
+        port, projected, pull.number, (model, results), is_current=is_current
+    ).published:
         return "published | Current snapshot written | No action"
     return "deferred | Snapshot changed before write | Wait for next reconciliation"
 

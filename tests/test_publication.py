@@ -266,11 +266,11 @@ def test_requested_event_does_not_finalize_after_becoming_superseded() -> None:
     port.enqueue("PATCH", "/check-runs/100", {})
     outcome = watch_workflow_run(port, event("requested"), sleep=lambda _: None)
 
-    assert port.requests[-1] == (
+    assert (
         "PATCH",
         "/check-runs/100",
         {"status": "completed", "conclusion": "cancelled"},
-    )
+    ) in port.requests
     assert outcome == PublicationOutcome(published=False)
     assert all("comments" not in request[1] for request in port.requests)
 
@@ -494,9 +494,7 @@ def test_job_coordinator_preserves_previous_owned_labels() -> None:
     assert "WyJvbGQiXQ" in patch[2]["body"]
 
 
-def test_completed_event_downloads_results_and_publishes_success() -> None:
-    port = MemoryGitHubPort()
-    configure_publication(port)
+def configure_successful_results(port: MemoryGitHubPort) -> None:
     port.enqueue("GET", JOBS_PATH, {"jobs": []})
     format_archive = result_archive("format", "Formatting")
     lint_archive = result_archive("lint", "Lint")
@@ -517,6 +515,24 @@ def test_completed_event_downloads_results_and_publishes_success() -> None:
             "/actions/artifacts/2/zip": lint_archive,
         }
     )
+
+
+def test_completed_dashboard_rechecks_head_after_label_reconciliation() -> None:
+    port = MemoryGitHubPort()
+    configure_publication(port)
+    configure_successful_results(port)
+    for head in ("a", "b"):
+        port.enqueue("GET", "/pulls/42", {"head": {"sha": head * 40}, "base": {"sha": "d" * 40}})
+
+    assert not publish_workflow_run(port, event("completed")).published
+    assert any("/labels?" in path for _, path, _ in port.requests)
+    assert all(method == "GET" for method, _, _ in port.requests)
+
+
+def test_completed_event_downloads_results_and_publishes_success() -> None:
+    port = MemoryGitHubPort()
+    configure_publication(port)
+    configure_successful_results(port)
 
     outcome = publish_workflow_run(port, event("completed"))
 
@@ -808,6 +824,80 @@ def test_completed_attempt_superseded_during_artifact_collection_writes_nothing(
     port.enqueue("GET", "/actions/runs/10/artifacts?per_page=100&page=1", {"artifacts": []})
     port.enqueue("GET", JOBS_PATH, {"jobs": []})
 
+    assert not publish_workflow_run(port, event("completed")).published
+    assert all(method == "GET" for method, _, _ in port.requests)
+
+
+@pytest.mark.parametrize("successor", ["none", "dashboard", "run", "moved-again"])
+def test_watcher_stops_when_head_advances_before_next_run(successor: str) -> None:
+    port = MemoryGitHubPort()
+    configure_publication(port)
+    head = "b" * 40
+    path = "/pulls/42"
+    port.enqueue("GET", path, {"head": {"sha": head}, "base": {"sha": "d" * 40}})
+    port.enqueue("GET", JOBS_PATH, {"jobs": [{"name": "Formatting", "status": "in_progress"}]})
+    check = {
+        "id": 100,
+        "external_id": "quality-graph:10:1",
+        "status": "in_progress",
+        "app": {"slug": "github-actions"},
+    }
+    port.enqueue(
+        "GET",
+        f"/commits/{'a' * 40}/check-runs?check_name=Quality%20Graph&filter=all&per_page=100",
+        {"check_runs": [check]},
+    )
+    port.enqueue("PATCH", "/check-runs/100", {})
+    run_id = 11 if successor == "dashboard" else 10
+    body = f"{marker('dashboard')}\n\n<!-- quality-graph:labels:WyJjaSJd -->\n\n"
+    body += f"Run `{run_id}` attempt `1` · head `{'a' * 40}`\n"
+    port.responses["GET", "/issues/42/comments?per_page=100&page=1"] = [
+        [{"user": {"login": "github-actions[bot]"}, "id": 5, "body": body}]
+    ]
+    if successor == "run":
+        port.enqueue(
+            "GET",
+            RUNS_PATH,
+            {"workflow_runs": []},
+            {"workflow_runs": []},
+            {"workflow_runs": [{"id": 11, "pull_requests": [{"number": 42}]}]},
+        )
+    if successor == "moved-again":
+        port.enqueue(
+            "GET", path, *[{"head": {"sha": sha * 40}, "base": {"sha": "d" * 40}} for sha in "bbe"]
+        )
+    if successor == "none":
+        port.enqueue("PATCH", "/issues/comments/5", {"id": 5, "body": "waiting"})
+    outcome = watch_workflow_run(
+        port, event("requested"), sleep=lambda _: pytest.fail("stale watcher polled again")
+    )
+    assert not outcome.published
+    assert (
+        "PATCH",
+        "/check-runs/100",
+        {"status": "completed", "conclusion": "cancelled"},
+    ) in port.requests
+    updates = [
+        payload
+        for method, url, payload in port.requests
+        if method == "PATCH" and url == "/issues/comments/5"
+    ]
+    if successor == "none":
+        assert len(updates) == 1
+        text = str(updates[0])
+        assert "Waiting for GitHub Actions" in text
+        assert head in text
+        assert "quality-graph:labels:WyJjaSJd" in text
+    else:
+        assert not updates
+
+
+def test_completed_dashboard_rechecks_head_after_artifact_collection() -> None:
+    port = MemoryGitHubPort()
+    configure_publication(port)
+    port.enqueue("GET", "/pulls/42", {"head": {"sha": "b" * 40}, "base": {"sha": "d" * 40}})
+    port.enqueue("GET", "/actions/runs/10/artifacts?per_page=100&page=1", {"artifacts": []})
+    port.enqueue("GET", JOBS_PATH, {"jobs": []})
     assert not publish_workflow_run(port, event("completed")).published
     assert all(method == "GET" for method, _, _ in port.requests)
 
