@@ -86,6 +86,8 @@ does not promise FIFO delivery or retain every queued execution.
 
 ## Conditional branches on GitHub Actions
 
+Available since **v0.2.20**. Upgrade the CLI, GitHub provider and pinned runtime together.
+
 A decision is a flow-local node, not an operation. It evaluates one condition and selects
 one named output. Both paths exist in the generated workflow, but GitHub skips jobs on
 the other path. Use `dependencies: graph` (explicitly required for push flows). GitLab
@@ -122,6 +124,50 @@ inactive through subsequent jobs. Use `join: active` at the point where mutually
 exclusive paths converge: at least one incoming path must be active. A join does not
 ignore failures. A failed decision is an error, **not** a `false` result. In particular,
 do not use a contributor-controlled branch name to authorize privileged work.
+
+### Nested decisions and the Quality Gate
+
+For a second decision inside the source branch, replace `review` under `flows` with
+this example. It reuses the operations declared at the top of this page.
+
+<!-- docs-smoke: nested -->
+
+```yaml
+review:
+  trigger: pull-request
+  dependencies: graph
+  presentation: github-pr
+  nodes:
+    source:
+      type: decision
+      condition: {changed: ["src/**", "lib/**"]}
+    tests:
+      type: decision
+      needs: [source.true]
+      condition: {changed: ["tests/**"]}
+    lint:
+      needs: [tests.false]
+    format:
+      needs: [source.false]
+    test:
+      needs: [tests.true, lint, format]
+      join: active
+```
+
+- **Only docs or tests changed:** `source.false` selects `format`, then `test` runs.
+  The nested decision never runs, so neither of its ports is selected.
+- **Source changed without tests:** `tests.false` selects `lint`, then `test` runs.
+- **Source and tests changed:** `tests.true` leads directly to `test`.
+
+`changed` matches any listed repository-relative Git glob. Pull requests compare the
+merge base with the PR head. Pushes compare the previous and new commits; a new
+branch compares against an empty tree. Deletions count as changes.
+
+Run `qg generate` and `qg validate`, then commit the declaration and generated
+workflows together. In the PR dashboard, follow the labeled edges from each decision.
+An inactive check needs no result artifact. An unexpected skip on the selected path
+is not a pass. If `lint` fails, `test` is blocked and the gate stays failed; the
+inactive `format` path cannot rescue it.
 
 ## Presentation and result identity
 
