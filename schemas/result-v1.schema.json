@@ -319,7 +319,7 @@
       "items": {
         "$ref": "#/$defs/control"
       },
-      "maxItems": 10000,
+      "maxItems": 20001,
       "type": "array"
     },
     "diagnostics": {
