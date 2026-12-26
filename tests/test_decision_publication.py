@@ -190,6 +190,15 @@ def test_only_verified_inactive_paths_are_neutral(
     assert f"Inactive nodes: {inactive}." in str(check["output"])
 
 
+def test_first_attempt_inactive_skip_can_complete_before_creation() -> None:
+    jobs = _jobs()
+    jobs["both"]["created_at"] = "2026-12-26T12:49:55Z"
+    jobs["both"]["completed_at"] = "2026-12-26T12:49:54Z"
+    port = _port(jobs, ("quick", "merge", "finish"))
+    assert publish_workflow_run(port, event("completed")).status == ResultStatus.PASSED
+    assert "| Both<br>`both` | ⏭️ skipped | — | Inactive branch |" in _body(port)
+
+
 def test_verified_inactive_path_needs_no_artifacts() -> None:
     port = _inactive_port()
     assert publish_workflow_run(port, event("completed")).status == ResultStatus.PASSED
