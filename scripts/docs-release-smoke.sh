@@ -36,6 +36,9 @@ for page in ('quickstart', 'flows'):
     declaration = block(page, 'declaration', 'yaml')
     assert f"action: alchemmist/quality-graph@{release['action_sha']}\n" in declaration
     Path(f'{page}.yaml').write_text(declaration)
+selection = block('flows', 'full-selection', 'yaml')
+assert release['action_sha'] in selection
+Path('selection.yaml').write_text(selection)
 flows = Path('flows.yaml').read_text()
 nested = block('flows', 'nested', 'yaml')
 Path('nested.yaml').write_text(flows.split('  review:', 1)[0] + ''.join(
@@ -55,7 +58,7 @@ if [[ $commit != "$(cat release-commit)" ]]; then
 	exit 1
 fi
 uv pip install --python .venv/bin/python -r packages.txt
-for example in quickstart flows nested; do
+for example in quickstart flows nested selection; do
 	cp "$example.yaml" qg.yaml
 	.venv/bin/qg generate
 	.venv/bin/qg validate
