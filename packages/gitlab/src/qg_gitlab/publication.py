@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 import httpx
 
-from qg_gitlab.admission import BOOTSTRAP_KEY, Expectation, NodeEvidence, admit
+from qg_gitlab.admission import BOOTSTRAP_KEY, Expectation, NodeEvidence, admit, current_jobs
 from qg_gitlab.api import GitLabError, HttpGitLab, integer, object_value, string
 from qg_gitlab.compiler import configuration, execution_graphs, graph_digest, publishes_mr
 from qg_gitlab.markers import execution_marker, gate_marker
@@ -588,7 +588,8 @@ def publish_merge_request(api: HttpGitLab, project: int, mr_id: int) -> Publicat
         message = "GitLab publisher identity does not match trusted configuration"
         raise ValueError(message)
     notes = _notes(api, project, mr_id)
-    evidence = admit(api, expected)
+    jobs = current_jobs(api, expected)
+    evidence = admit(api, expected, jobs)
     if not _still_current(api, expected):
         return None
     current = _phase(phases, "admission", current)
@@ -597,6 +598,14 @@ def publish_merge_request(api: HttpGitLab, project: int, mr_id: int) -> Publicat
     effective = effective_graph(expected.graph, admitted, approvals)
     state = _state(expected.graph, evidence, effective.results)
     if not _still_current(api, expected):
+        return None
+
+    def snapshot(rows: tuple[dict[str, JsonValue], ...]) -> list[tuple[str, str, str]]:
+        return sorted(
+            (str(row.get("id")), str(row.get("name")), str(row.get("status"))) for row in rows
+        )
+
+    if snapshot(jobs) != snapshot(current_jobs(api, expected)):
         return None
     current = _phase(phases, "commands", current)
     changed = _status(api, expected, state, bot)
