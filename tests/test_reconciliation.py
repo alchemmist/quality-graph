@@ -13,7 +13,13 @@ from qg_github.runtime import main
 from tests.test_commands import configure_context, direct_event
 from tests.test_flow_compiler import SOURCE
 from tests.test_graph import GRAPH
-from tests.test_publication import JOBS_PATH, artifact, configure_publication, result_archive
+from tests.test_publication import (
+    JOBS_PATH,
+    artifact,
+    configure_publication,
+    last_write,
+    result_archive,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -70,7 +76,7 @@ def test_successful_reconcile_then_duplicate_tick_is_read_only() -> None:
         port.downloads[f"/actions/artifacts/{identifier}/zip"] = archive
     port.enqueue("GET", "/actions/runs/10/artifacts?per_page=100&page=1", {"artifacts": artifacts})
     reconcile_open_pulls(port, "main")
-    check = port.requests[-2]
+    check = last_write(port)
     assert check[:2] == ("POST", "/check-runs")
     assert check[2]["conclusion"] == "success"
     assert check[2]["head_sha"] == HEAD
@@ -159,8 +165,8 @@ def test_reconcile_attempt_uses_verified_job_history() -> None:
             "GET", f"/actions/runs/10/attempts/{attempt}/jobs?per_page=100&page=1", {"jobs": []}
         )
     reconcile_open_pulls(port, "main")
-    assert port.requests[-2][2]["conclusion"] == "failure"
-    assert port.requests[-2][2]["external_id"] == "quality-graph:10:2"
+    assert last_write(port)[2]["conclusion"] == "failure"
+    assert last_write(port)[2]["external_id"] == "quality-graph:10:2"
 
 
 @pytest.mark.parametrize(

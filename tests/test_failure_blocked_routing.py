@@ -25,7 +25,7 @@ from quality_graph_core.result import (
 from tests.integration.test_artifacts_http import archive, metadata
 from tests.test_commands import direct_event
 from tests.test_decision_publication import set_head
-from tests.test_publication import JOBS_PATH, RUNS_PATH, event
+from tests.test_publication import JOBS_PATH, RUNS_PATH, event, last_write
 from tests.test_reconciliation import HEAD, RUN, set_response, setup
 
 if TYPE_CHECKING:
@@ -131,7 +131,7 @@ def test_blocked_decision_keeps_diagnostics_and_gate_fails_even_after_approval(
     assert "Missing result artifacts" not in body
     assert "See the lint report." in body
     assert ("[x]" if approved else "[ ]") + " finding: `lint-error`" in body
-    check = cast("dict[str, JsonValue]", port.requests[-1][2])
+    check = cast("dict[str, JsonValue]", last_write(port)[2])
     assert check["conclusion"] == "failure"
     assert BLOCKED in str(check["output"])
 
