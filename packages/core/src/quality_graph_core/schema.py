@@ -558,6 +558,7 @@ def _flow_schema(identifier: dict[str, JsonValue]) -> dict[str, JsonValue]:
             "presentation": identifier,
             "concurrency": identifier,
             "dag": identifier,
+            "selection": _string_schema(enum=("selective", "full")),
             "overrides": {
                 "type": "object",
                 "propertyNames": identifier,
@@ -568,6 +569,8 @@ def _flow_schema(identifier: dict[str, JsonValue]) -> dict[str, JsonValue]:
         ("trigger",),
     )
     flow["anyOf"] = [{"required": ["nodes"]}, {"required": ["dag"]}]
+    flow["if"] = {"required": ["selection"], "properties": {"selection": {"const": "full"}}}
+    flow["then"] = {"required": ["dag"]}
     return flow
 
 

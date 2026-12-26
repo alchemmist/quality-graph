@@ -77,6 +77,16 @@
           ]
         }
       ],
+      "if": {
+        "properties": {
+          "selection": {
+            "const": "full"
+          }
+        },
+        "required": [
+          "selection"
+        ]
+      },
       "properties": {
         "concurrency": {
           "minLength": 0,
@@ -155,6 +165,14 @@
           "pattern": "^[a-z][a-z0-9-]{0,62}$",
           "type": "string"
         },
+        "selection": {
+          "enum": [
+            "selective",
+            "full"
+          ],
+          "minLength": 0,
+          "type": "string"
+        },
         "trigger": {
           "oneOf": [
             {
@@ -197,6 +215,11 @@
       "required": [
         "trigger"
       ],
+      "then": {
+        "required": [
+          "dag"
+        ]
+      },
       "type": "object"
     },
     "label": {
