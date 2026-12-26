@@ -977,3 +977,7 @@ def test_live_dashboard_does_not_overwrite_newer_owner() -> None:
         DashboardRun(10, 1, "a" * 40, "https://example.test/run/10"),
     )
     assert all(method == "GET" for method, _, _ in port.requests)
+
+
+def last_write(port: MemoryGitHubPort) -> tuple[str, str, JsonValue]:
+    return next(request for request in reversed(port.requests) if request[0] != "GET")

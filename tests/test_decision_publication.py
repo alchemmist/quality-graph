@@ -17,7 +17,7 @@ from quality_graph_core.graph import Graph
 from quality_graph_core.result import FailureKind, JsonValue, Provenance, Result, ResultStatus
 from tests.integration.test_artifacts_http import archive, metadata
 from tests.test_commands import direct_event
-from tests.test_publication import JOBS_PATH, RUNS_PATH, event
+from tests.test_publication import JOBS_PATH, RUNS_PATH, event, last_write
 from tests.test_reconciliation import BASE, HEAD, RUN, RUNS, set_response, setup
 
 if TYPE_CHECKING:
@@ -188,7 +188,7 @@ def test_only_verified_inactive_paths_are_neutral(
     ]
     assert "Authorized execution skip" not in body
     assert "Result ignored" not in body
-    check = cast("dict[str, JsonValue]", port.requests[-1][2])
+    check = cast("dict[str, JsonValue]", last_write(port)[2])
     assert check["conclusion"] == "success"
     assert f"Decisions: {decisions}." in str(check["output"])
     assert f"Inactive nodes: {inactive}." in str(check["output"])
@@ -217,7 +217,7 @@ def test_forged_decision_markers_cannot_skip_every_check() -> None:
     set_response(port, HEAD_WORKFLOW, _file(forged))
     assert publish_workflow_run(port, event("completed")).status == ResultStatus.FAILED
     assert "workflow does not match the compiled PR declaration" in _body(port)
-    assert cast("dict[str, JsonValue]", port.requests[-1][2])["conclusion"] == "failure"
+    assert cast("dict[str, JsonValue]", last_write(port)[2])["conclusion"] == "failure"
 
 
 def test_regenerated_changed_condition_cannot_skip_every_check() -> None:
@@ -357,7 +357,7 @@ def test_reconciliation_and_status_use_the_same_verified_routing() -> None:
     port = _port(_jobs())
     reconcile_open_pulls(port, "main")
     assert "| Quick |" in _body(port)
-    assert cast("dict[str, JsonValue]", port.requests[-1][2])["conclusion"] == "success"
+    assert cast("dict[str, JsonValue]", last_write(port)[2])["conclusion"] == "success"
     port.requests.clear()
     set_response(port, RUNS_PATH, {"workflow_runs": [RUN]})
     port.enqueue("POST", "/issues/comments/10/reactions", None)
@@ -386,7 +386,7 @@ def test_skipped_active_job_is_not_a_branch_skip() -> None:
     jobs["merge"]["conclusion"] = "skipped"
     port = _port(jobs, ("quick", "finish"))
     reconcile_open_pulls(port, "main")
-    assert cast("dict[str, JsonValue]", port.requests[-1][2])["conclusion"] == "failure"
+    assert cast("dict[str, JsonValue]", last_write(port)[2])["conclusion"] == "failure"
     assert "unexpected skipped job for active node merge" in _body(port)
 
 
@@ -476,7 +476,7 @@ def test_watcher_replaces_pending_plan_on_each_revision_in_one_comment() -> None
             set_response(port, "/issues/42/comments?per_page=100&page=1", [comment])
             port.enqueue("PATCH", "/issues/comments/5", comment)
         assert not publish_workflow_jobs(port, 42, graph, run)
-        method, target, payload = port.requests[-1]
+        method, target, payload = last_write(port)
         if previous:
             assert (method, target) == ("PATCH", "/issues/comments/5")
         assert isinstance(payload, dict)
