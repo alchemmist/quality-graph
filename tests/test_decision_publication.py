@@ -8,16 +8,17 @@ import pytest
 from qg_github.artifacts import ArtifactError, ArtifactExpectation
 from qg_github.commands import handle_command
 from qg_github.compiler import EXECUTION_WORKFLOW, compile_graph
+from qg_github.dashboard import DashboardRun
 from qg_github.declarations import read_pr_results
 from qg_github.github import GitHubError
-from qg_github.publication import publish_workflow_run
+from qg_github.publication import publish_workflow_jobs, publish_workflow_run
 from qg_github.reconciliation import reconcile_open_pulls
 from quality_graph_core.graph import Graph
 from quality_graph_core.result import FailureKind, JsonValue, Provenance, Result, ResultStatus
 from tests.integration.test_artifacts_http import archive, metadata
 from tests.test_commands import direct_event
 from tests.test_publication import JOBS_PATH, RUNS_PATH, event
-from tests.test_reconciliation import BASE, HEAD, RUN, set_response, setup
+from tests.test_reconciliation import BASE, HEAD, RUN, RUNS, set_response, setup
 
 if TYPE_CHECKING:
     from qg_github.github import MemoryGitHubPort
@@ -177,16 +178,19 @@ def test_only_verified_inactive_paths_are_neutral(
     set_response(port, f"/contents/qg.yaml?ref={BASE}", _file(source))
     assert publish_workflow_run(port, event("completed")).status == ResultStatus.PASSED
     body = _body(port)
-    assert f"Decisions: {decisions}. Inactive nodes: {inactive}." in body
-    outcome = "false" if branch == "quick" else "true"
-    assert f"| Route<br>`route` | ✅ passed | Decision | Decision: {outcome} |" in body
-    assert "| Both<br>`both` | ⏭️ skipped | — | Inactive branch |" in body
-    assert "| Merge<br>`merge` | ✅ passed | Active join · `quick`, `deep`, `short` |" in body
-    assert "| Finish<br>`finish` | ✅ passed |" in body
+    assert "Decisions:" not in body
+    assert "Inactive nodes:" not in body
+    assert "| Routing |" not in body
+    assert [line.split(" | ")[0] for line in body.splitlines() if line.startswith("| ")][2:] == [
+        "| Finish",
+        "| Merge",
+        f"| {branch.title()}",
+    ]
     assert "Authorized execution skip" not in body
     assert "Result ignored" not in body
     check = cast("dict[str, JsonValue]", port.requests[-1][2])
     assert check["conclusion"] == "success"
+    assert f"Decisions: {decisions}." in str(check["output"])
     assert f"Inactive nodes: {inactive}." in str(check["output"])
 
 
@@ -196,13 +200,13 @@ def test_first_attempt_inactive_skip_can_complete_before_creation() -> None:
     jobs["both"]["completed_at"] = "2026-12-26T12:49:54Z"
     port = _port(jobs, ("quick", "merge", "finish"))
     assert publish_workflow_run(port, event("completed")).status == ResultStatus.PASSED
-    assert "| Both<br>`both` | ⏭️ skipped | — | Inactive branch |" in _body(port)
+    assert "| Both |" not in _body(port)
 
 
 def test_verified_inactive_path_needs_no_artifacts() -> None:
     port = _inactive_port()
     assert publish_workflow_run(port, event("completed")).status == ResultStatus.PASSED
-    assert "Decisions: route=false. Inactive nodes: quick." in _body(port)
+    assert "No checks selected." in _body(port)
     assert port.downloaded == []
 
 
@@ -352,7 +356,7 @@ def test_missing_active_artifact_is_not_excused_by_skipped_ancestors() -> None:
 def test_reconciliation_and_status_use_the_same_verified_routing() -> None:
     port = _port(_jobs())
     reconcile_open_pulls(port, "main")
-    assert "Inactive nodes: both, deep, nested, short." in _body(port)
+    assert "| Quick |" in _body(port)
     assert cast("dict[str, JsonValue]", port.requests[-1][2])["conclusion"] == "success"
     port.requests.clear()
     set_response(port, RUNS_PATH, {"workflow_runs": [RUN]})
@@ -403,7 +407,7 @@ def test_head_declaration_cannot_redirect_existing_required_checks(change: str) 
     outcome = publish_workflow_run(port, event("completed"))
     if change == "addition":
         assert outcome.status == ResultStatus.PASSED
-        assert "extra=false" in _body(port)
+        assert "extra=false" not in _body(port)
     else:
         assert outcome.status == ResultStatus.FAILED
         assert "changes existing required checks" in _body(port)
@@ -440,3 +444,83 @@ def test_malformed_job_list_fails_rather_than_assuming_no_inactive_branches() ->
     set_response(port, JOBS_PATH, {"jobs": None})
     assert publish_workflow_run(port, event("completed")).status == ResultStatus.FAILED
     assert "invalid workflow jobs response for attempt 1" in _body(port)
+
+
+BATCH = SOURCE.replace("branch: dev", "changed: ['tests/**']")
+
+
+def _planner(route: str, attempt: int) -> dict[str, JsonValue]:
+    return {
+        "name": "Quality Graph: changed paths",
+        "run_attempt": attempt,
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+            {"name": f"Decision route: {route}", "conclusion": "success"},
+            {"name": "Decision nested: true", "conclusion": "success"},
+        ],
+    }
+
+
+def test_watcher_replaces_pending_plan_on_each_revision_in_one_comment() -> None:
+    port = setup(source=BATCH)
+    graph = Graph.from_yaml(BATCH).for_flow("review")
+    previous = ""
+    for index, route in enumerate((None, "false", "true", "false")):
+        run = DashboardRun(10 + index, 1, str(index) * 40, f"https://example.test/{index}")
+        path = JOBS_PATH.replace("/10/", f"/{run.id}/")
+        set_response(port, path, {"jobs": [_planner(route, 1)] if route else []})
+        set_response(port, f"/actions/runs/{run.id}", {"status": "in_progress"})
+        if previous:
+            comment = {"id": 5, "user": {"login": "github-actions[bot]"}, "body": previous}
+            set_response(port, "/issues/42/comments?per_page=100&page=1", [comment])
+            port.enqueue("PATCH", "/issues/comments/5", comment)
+        assert not publish_workflow_jobs(port, 42, graph, run)
+        method, target, payload = port.requests[-1]
+        if previous:
+            assert (method, target) == ("PATCH", "/issues/comments/5")
+        assert isinstance(payload, dict)
+        previous = cast("str", payload["body"])
+        assert ("Determining checks…" in previous) == (route is None)
+        assert ("| Quick | ⏳ waiting" in previous) == (route == "false")
+        assert ("| Deep | ⏳ waiting" in previous) == (route == "true")
+        assert ("| Merge | ⏳ waiting" in previous) == bool(route)
+        assert "| Route |" not in previous
+        assert run.head_sha in previous
+
+
+def test_schedule_uses_latest_planner_attempt_before_checks_start() -> None:
+    port = setup(source=BATCH)
+    run = RUN | {"status": "in_progress", "run_attempt": 2}
+    set_response(port, RUNS, {"total_count": 1, "workflow_runs": [run]})
+    set_response(port, "/actions/runs/10", run)
+    set_response(port, JOBS_PATH, {"jobs": [_planner("true", 2), _planner("false", 1)]})
+    reconcile_open_pulls(port, "main")
+    body = _body(port)
+    assert "| Deep | ⏳ waiting" in body
+    assert "| Quick |" not in body
+    assert "| Short |" not in body
+    assert "| Finish | ⏳ waiting" in body
+    assert "| Both |" not in body
+    assert "| Nested |" not in body
+
+
+def test_cancelled_check_and_selected_blocked_descendants_remain_visible() -> None:
+    jobs = _jobs()
+    jobs["quick"]["conclusion"] = "cancelled"
+    jobs["merge"]["conclusion"] = jobs["finish"]["conclusion"] = "skipped"
+    port = _port(jobs, ())
+    assert publish_workflow_run(port, event("completed")).status == ResultStatus.FAILED
+    body = _body(port)
+    assert "| Quick | 🚫 cancelled | Missing result |" in body
+    assert "| Merge | ⏭️ skipped | Blocked by upstream failure |" in body
+    assert "| Finish | ⏭️ skipped | Blocked by upstream failure |" in body
+    assert "| Deep |" not in body
+
+
+def test_previous_base_cannot_publish_a_plan_for_the_same_head() -> None:
+    port = setup(source=BATCH)
+    old = {"number": 42, "head": {"sha": HEAD}, "base": {"sha": "b" * 40}}
+    payload = {"action": "completed", "workflow_run": RUN | {"pull_requests": [old]}}
+    assert not publish_workflow_run(port, payload).published
+    assert all(method == "GET" for method, _, _ in port.requests)
