@@ -36,6 +36,9 @@ from quality_graph_core.result import ControlKind, FailureKind, JsonValue, Prove
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
+    from qg_github.dashboard import DashboardRow
+    from qg_github.declarations import Execution
+    from qg_github.routing import Routing
     from quality_graph_core.result import Result
 
 PUBLISH_POLL_INTERVAL_SECONDS = 30.0
@@ -195,7 +198,7 @@ def watch_workflow_run(
     projected = pr_presentation_graph(graph)
     if projected is None:
         return PublicationOutcome(published=False)
-    nodes = tuple(DashboardNode(node.id, node.title) for node in projected.nodes)
+    nodes = tuple(DashboardNode.from_node(node) for node in projected.nodes)
     run = DashboardRun(event.id, event.attempt, pull.head_sha, event.url)
     if not _publish_check(port, pending_dashboard(projected, run)):
         return PublicationOutcome(published=False)
@@ -361,11 +364,11 @@ def _completed_dashboard(
     )
     permitted = {node.id for node in graph.nodes if node.policy.approvals.node}
     try:
-        graph, results = read_pr_results(port, graph, expectation)
+        execution = read_pr_results(port, graph, expectation)
     except ArtifactError as error:
-        nodes = tuple(DashboardNode(node.id, node.title) for node in graph.nodes)
+        nodes = tuple(DashboardNode.from_node(node) for node in graph.nodes)
         selected = _workflow_node_jobs(nodes, _optional_workflow_jobs(port, run.id), run)
-        statuses = {node_id: _workflow_job_status(job) for node_id, job in selected.items()}
+        statuses = {node_id: _fallback_status(job) for node_id, job in selected.items()}
         fallback = live_dashboard(nodes, statuses, run, job_urls=_workflow_job_urls(selected, run))
         return (
             replace(
@@ -378,9 +381,10 @@ def _completed_dashboard(
             ),
             None,
         )
+    graph, results = execution.graph, execution.results
     approvals = approval_ledger(port, pull.number)
-    nodes = tuple(DashboardNode(node.id, node.title) for node in graph.nodes)
-    selected = _workflow_node_jobs(
+    nodes = tuple(DashboardNode.from_node(node) for node in graph.nodes)
+    selected = execution.routing_jobs or _workflow_node_jobs(
         nodes,
         _optional_workflow_jobs(port, run.id),
         run,
@@ -412,28 +416,59 @@ def _completed_dashboard(
     model = final_dashboard(
         graph, effective.results, run, job_urls=_workflow_job_urls(selected, run)
     )
+    return _summarize_execution(model, execution, effective.results)
+
+
+def _fallback_status(job: Mapping[str, JsonValue]) -> ResultStatus:
+    try:
+        return _workflow_job_status(job)
+    except (TypeError, ValueError):
+        return ResultStatus.FAILED
+
+
+def _summarize_execution(
+    model: DashboardModel, execution: Execution, effective: Mapping[str, Result]
+) -> tuple[DashboardModel, Mapping[str, Result] | None]:
+    results = execution.results
     avoided = [key for key, result in results.items() if result.status is ResultStatus.SKIPPED]
     ran = [
         key
-        for key, result in effective.results.items()
+        for key, result in effective.items()
         if result.status is ResultStatus.SKIPPED and key not in avoided
     ]
     messages = []
+    routing = execution.routing
+    if routing.decisions:
+        choices = [f"{key}={str(value).lower()}" for key, value in routing.decisions.items()]
+        messages.append("Decisions: " + ", ".join(choices) + ".")
+    if routing.inactive:
+        messages.append("Inactive nodes: " + ", ".join(sorted(routing.inactive)) + ".")
+    if routing.blocked:
+        messages.append("Blocked by upstream failure: " + ", ".join(sorted(routing.blocked)) + ".")
+    if execution.routing_jobs:
+        model = replace(model, rows=tuple(_routed_row(row, routing) for row in model.rows))
     if avoided:
         messages.append("Authorized execution skip: " + ", ".join(avoided) + ".")
     if ran:
         messages.append("Result ignored; execution was not avoided: " + ", ".join(ran) + ".")
+    if missing := execution.missing - routing.blocked:
+        messages.append(f"Missing result artifacts for nodes: {', '.join(sorted(missing))}.")
+    if missing or routing.blocked:
+        return replace(model, status=ResultStatus.FAILED, message=" ".join(messages)), None
     if messages:
         model = replace(model, message=" ".join(messages))
-    missing = {node.id for node in graph.nodes} - results.keys()
-    if missing:
-        model = replace(
-            model,
-            status=ResultStatus.FAILED,
-            message=f"Missing result artifacts for nodes: {', '.join(sorted(missing))}.",
-        )
-        return model, None
-    return model, effective.results
+    return model, effective
+
+
+def _routed_row(row: DashboardRow, routing: Routing) -> DashboardRow:
+    if row.node_id in routing.inactive:
+        return replace(row, metric="Inactive branch")
+    if row.node_id in routing.blocked:
+        return replace(row, metric="Blocked by upstream failure")
+    if row.node_id in routing.decisions:
+        outcome = str(routing.decisions[row.node_id]).lower()
+        return replace(row, status=ResultStatus.PASSED, metric=f"Decision: {outcome}")
+    return row
 
 
 def _pull_request(port: GitHubPort, number: int) -> PullRequestState:
@@ -571,7 +606,7 @@ def reconcile_publication(
         digest = compile_graph(graph).graph_digest
         model, results = _completed_dashboard(port, projected, digest, pull, run)
     else:
-        nodes = tuple(DashboardNode(node.id, node.title) for node in projected.nodes)
+        nodes = tuple(DashboardNode.from_node(node) for node in projected.nodes)
         selected = _workflow_node_jobs(nodes, _workflow_jobs(port, run.id), run)
         statuses = {node_id: _workflow_job_status(job) for node_id, job in selected.items()}
         model = live_dashboard(nodes, statuses, run, job_urls=_workflow_job_urls(selected, run))

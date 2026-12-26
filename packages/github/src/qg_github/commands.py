@@ -14,14 +14,14 @@ from qg_github.comments import find_managed_comment
 from qg_github.compiler import compile_graph
 from qg_github.controls import control_states, decode_control_marker
 from qg_github.dashboard import DASHBOARD_MARKER
-from qg_github.declarations import read_pr_results
+from qg_github.declarations import Execution, read_pr_results
 from qg_github.github import GITHUB_PAGE_SIZE, GitHubError, GitHubPort
 from qg_github.presentation import pr_presentation_graph
 from qg_github.reconciliation import verified_command_run
 from quality_graph_core.graph import Graph
 from quality_graph_core.json_values import JSON
 from quality_graph_core.policy import ApprovalTarget, EffectiveGraph, effective_graph
-from quality_graph_core.result import ControlKind, JsonValue, Result, ResultStatus
+from quality_graph_core.result import ControlKind, JsonValue, ResultStatus
 
 COMMAND_RE = re.compile(
     r"^/qg(?:\s+(help|status|ignore|remove-ignore|ignore-file|remove-ignore-file)"
@@ -280,16 +280,18 @@ def _status_body(port: GitHubPort, number: int, admitted_pull: dict[str, JsonVal
         return summary + "Final result admission is pending." + link
     base_sha = JSON.string(JSON.object(pull.get("base"), "base").get("sha"), "base SHA")
     try:
-        graph, results = _run_results(port, number, head_sha, _base_graph(port, base_sha), run)
+        execution = _run_results(port, number, head_sha, _base_graph(port, base_sha), run)
     except (ArtifactError, GitHubError):
         return (
             summary + "Result admission incomplete: artifact evidence could not be verified." + link
         )
-    complete = all(node.id in results for node in graph.nodes)
-    admission = "complete" if complete else "incomplete"
-    return (
-        summary + f"Result admission {admission} ({len(results)}/{len(graph.nodes)} nodes)." + link
-    )
+    total = len(execution.graph.nodes)
+    admitted = total - len(execution.missing)
+    admission = "complete" if admitted == total else "incomplete"
+    summary += f"Result admission {admission} ({admitted}/{total} nodes)."
+    if blocked := execution.routing.blocked:
+        summary += f" Blocked by upstream failure: {', '.join(sorted(blocked))}."
+    return summary + link
 
 
 # pragma: no mutate start
@@ -306,7 +308,8 @@ def _command_context(
         return None
     run_id = JSON.integer(run.get("id"), "workflow run id")
     base_graph = _base_graph(port, base_sha)
-    graph, results = _run_results(port, number, head_sha, base_graph, run)
+    execution = _run_results(port, number, head_sha, base_graph, run)
+    graph, results = execution.graph, execution.results
     active = run.get("status") in ("requested", "waiting", "pending", "queued", "in_progress")
     trusted = pr_presentation_graph(base_graph)
     pending = frozenset(
@@ -331,7 +334,7 @@ def _run_results(
     head_sha: str,
     graph: Graph,
     run: dict[str, JsonValue],
-) -> tuple[Graph, dict[str, Result]]:
+) -> Execution:
     compiled = compile_graph(graph)
     projected = pr_presentation_graph(graph)
     if projected is None:
@@ -351,7 +354,7 @@ def _run_results(
         {node.id: node.operation_id for node in graph.nodes if node.operation_id is not None},
         run_attempt=attempt,
     )
-    return read_pr_results(port, graph, expectation)
+    return read_pr_results(port, graph, expectation, completed=run.get("status") == "completed")
 
 
 def _latest_run(

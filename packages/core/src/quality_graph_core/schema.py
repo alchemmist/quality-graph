@@ -5,6 +5,14 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, cast
 
+from quality_graph_core.graph import (
+    BRANCH_PATTERN,
+    CHANGED_GLOB_PATTERN,
+    DECISION_EVENTS,
+    MAX_CHANGED_GLOBS,
+    MAX_CONDITION_LENGTH,
+)
+
 if TYPE_CHECKING:
     from quality_graph_core.result import JsonValue
 
@@ -480,7 +488,6 @@ def graph_schema_value() -> dict[str, JsonValue]:
     properties = cast("dict[str, JsonValue]", schema["properties"])
     properties["operations"] = {
         "type": "object",
-        "minProperties": 1,
         "propertyNames": identifier,
         "additionalProperties": {"$ref": "#/$defs/operation"},
     }
@@ -495,6 +502,7 @@ def graph_schema_value() -> dict[str, JsonValue]:
         "propertyNames": identifier,
         "additionalProperties": {"$ref": "#/$defs/flow"},
     }
+    decisions_only: dict[str, JsonValue] = {"additionalProperties": {"$ref": "#/$defs/decision"}}
     schema["oneOf"] = [
         {
             "required": ["nodes"],
@@ -507,12 +515,28 @@ def graph_schema_value() -> dict[str, JsonValue]:
             },
         },
         {
-            "required": ["operations", "flows"],
+            "required": ["flows"],
             "not": {"anyOf": [{"required": ["nodes"]}, {"required": ["execution"]}]},
+            "if": {"properties": {"operations": {"maxProperties": 0}}},
+            "then": {
+                "properties": {
+                    "dags": {"additionalProperties": decisions_only},
+                    "flows": {
+                        "additionalProperties": {"properties": {"nodes": decisions_only}},
+                    },
+                }
+            },
         },
     ]
     definitions = cast("dict[str, JsonValue]", schema["$defs"])
-    definitions.update({"operation": operation, "flow": _flow_schema(identifier)})
+    definitions.update(
+        {
+            "operation": operation,
+            "flow": _flow_schema(identifier),
+            "decision": _decision_schema(),
+            "dependency": _string_schema(pattern=r"^[a-z][a-z0-9-]{0,62}(?:\.(?:true|false))?$"),
+        }
+    )
     return schema
 
 
@@ -547,18 +571,45 @@ def _flow_schema(identifier: dict[str, JsonValue]) -> dict[str, JsonValue]:
     return flow
 
 
-def _placements_schema(identifier: dict[str, JsonValue], *, gate: bool) -> dict[str, JsonValue]:
-    fields: dict[str, JsonValue] = {
-        "operation": identifier,
-        "needs": {"type": "array", "items": identifier, "uniqueItems": True},
+def _routing_fields() -> dict[str, JsonValue]:
+    return {
+        "needs": {"type": "array", "items": {"$ref": "#/$defs/dependency"}, "uniqueItems": True},
+        "join": {"const": "active"},
     }
+
+
+def _decision_schema() -> dict[str, JsonValue]:
+    changed = _array_schema(
+        _string_schema(maximum=MAX_CONDITION_LENGTH, pattern=CHANGED_GLOB_PATTERN),
+        MAX_CHANGED_GLOBS,
+    )
+    changed.update({"minItems": 1, "uniqueItems": True})
+    condition = _object_schema(
+        {
+            "branch": _string_schema(maximum=MAX_CONDITION_LENGTH, pattern=BRANCH_PATTERN),
+            "event": _string_schema(enum=DECISION_EVENTS),
+            "changed": changed,
+        },
+        (),
+    )
+    condition.update({"minProperties": 1, "maxProperties": 1})
+    return _object_schema(
+        {**_routing_fields(), "type": {"const": "decision"}, "condition": condition},
+        ("type", "condition"),
+    )
+
+
+def _placements_schema(identifier: dict[str, JsonValue], *, gate: bool) -> dict[str, JsonValue]:
+    fields: dict[str, JsonValue] = {**_routing_fields(), "operation": identifier}
     if gate:
         fields["after-required"] = {"type": "boolean"}
     return {
         "type": "object",
         "minProperties": 1,
         "propertyNames": identifier,
-        "additionalProperties": _object_schema(fields, ()),
+        "additionalProperties": {
+            "oneOf": [_object_schema(fields, ()), {"$ref": "#/$defs/decision"}]
+        },
     }
 
 

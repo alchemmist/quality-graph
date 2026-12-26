@@ -55,8 +55,8 @@ Use the matching [released toolchain](installation.md) with the runtime pinned a
 
 Identifiers use lowercase letters, digits and hyphens, start with a letter, and have at most 63
 characters. Operations and flows have independent namespaces. Each placement has a flow-local
-node ID and references an operation through `operation`, defaulting to its node ID. A placement
-accepts `operation`, `needs` and, for local extensions, `after-required`. It cannot override a
+node ID and references an operation through `operation`, defaulting to its node ID. An ordinary placement
+accepts `operation`, `needs`, `join` and, for local extensions, `after-required`. It cannot override a
 command or execution profile. Aliases use the operation title followed by their local ID in
 parentheses so repeated operations remain distinguishable in the PR dashboard.
 
@@ -83,6 +83,45 @@ Every step has the same command/action fields as a profile setup step. An operat
 An optional literal `concurrency` lane serializes executions without cancelling an in-progress
 run. Without it, PR/main retain the per-workflow/per-ref cancellation policy. Provider concurrency
 does not promise FIFO delivery or retain every queued execution.
+
+## Conditional branches on GitHub Actions
+
+A decision is a flow-local node, not an operation. It evaluates one condition and selects
+one named output. Both paths exist in the generated workflow, but GitHub skips jobs on
+the other path. Use `dependencies: graph` (explicitly required for push flows). GitLab
+does not support conditional flows.
+
+For example, replace the `review` flow above with this one to run tests after linting
+when source files change, and after formatting otherwise:
+
+```yaml
+review:
+  trigger: pull-request
+  dependencies: graph
+  presentation: github-pr
+  nodes:
+    source-changed:
+      type: decision
+      condition:
+        changed: ["src/**"]
+    lint:
+      needs: [source-changed.true]
+    format:
+      needs: [source-changed.false]
+    test:
+      needs: [lint, format]
+      join: active
+```
+
+Use `condition: {branch: main}` to test a branch name (the source branch on a pull
+request), or `condition: {event: pull_request}` to test the GitHub event. A decision can
+itself have `needs`, including a port of another decision, for nested branches.
+
+By default all incoming dependencies must be active. A skipped path therefore stays
+inactive through subsequent jobs. Use `join: active` at the point where mutually
+exclusive paths converge: at least one incoming path must be active. A join does not
+ignore failures. A failed decision is an error, **not** a `false` result. In particular,
+do not use a contributor-controlled branch name to authorize privileged work.
 
 ## Presentation and result identity
 
