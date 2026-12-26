@@ -166,7 +166,7 @@ def test_explicit_manifest_and_workflow_provenance_are_complete() -> None:
         },
     }
     assert set(manifest["operations"]) == {"lint", "test"}
-    assert compiled.retired_files == ()
+    assert [path.name for path in compiled.retired_files] == ["quality-graph-train.yml"]
     for path, flow_id, trigger, presentation in (
         (".github/workflows/quality-graph.yml", "review", "pull_request", "github-pr"),
         (".github/workflows/quality-graph-push.yml", "main", "push", "none"),
