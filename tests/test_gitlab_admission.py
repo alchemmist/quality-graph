@@ -383,3 +383,16 @@ def test_oversized_archive_fails_closed_even_when_the_single_file_endpoint_has_t
     assert "size limit" in evidence.reason
     assert paths[-1] == ARCHIVE_ENDPOINT
     assert RESULT_ENDPOINT not in paths
+
+
+def test_timeout_is_failed_evidence_without_transport_details() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/jobs"):
+            return httpx.Response(200, json=[job()])
+        message = "private download location"
+        raise httpx.ReadTimeout(message, request=request)
+
+    with HttpGitLab(SERVER, "fake-token", transport=httpx.MockTransport(respond)) as api:
+        evidence = admit(api, expected())["quality"]
+    assert evidence.status is ResultStatus.FAILED
+    assert evidence.reason == "GitLab artifact transport failure"

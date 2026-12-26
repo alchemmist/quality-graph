@@ -17,7 +17,10 @@ permissions: {}
 jobs:
   publish:
     concurrency:
-      group: quality-graph-publish-${{ github.event.workflow_run.id }}
+      group: >-
+        quality-graph-publish-${{ github.event.workflow_run.pull_requests[0].number ||
+        github.event.workflow_run.head_sha }}
+      queue: max
       cancel-in-progress: false
     name: Publish Quality Graph
     if: >-

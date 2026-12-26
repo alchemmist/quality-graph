@@ -250,3 +250,22 @@ def test_approval_at_note_limit_keeps_existing_notes() -> None:
     assert approved_pass.notes == notes
     assert approved_failure.status is ResultStatus.PASSED
     assert approved_failure.notes == notes
+
+
+@pytest.mark.parametrize("kind", [ControlKind.FILE, ControlKind.FINDING])
+def test_approval_scope_is_local_to_each_node(kind: ControlKind) -> None:
+    graph = Graph.from_yaml(
+        GRAPH.replace(
+            "    run: make fmt-check",
+            "    run: make fmt-check\n    policy: {approvals: {files: false, findings: false}}",
+        )
+    )
+    strict = replace(result(), node_id="format", title="Formatting")
+    approvals = (
+        {ApprovalTarget(kind, "src/app.py")}
+        if kind is ControlKind.FILE
+        else {ApprovalTarget(kind, key) for key in ("error", "warning")}
+    )
+    state = effective_graph(graph, {"lint": result(), "format": strict}, approvals)
+    assert state.results["lint"].status is ResultStatus.PASSED
+    assert state.results["format"].status is ResultStatus.FAILED

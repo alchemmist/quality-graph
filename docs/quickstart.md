@@ -68,16 +68,18 @@ The test command must create the declared report. Omit `results` when exit statu
 ```bash
 uv run qg generate
 uv run qg validate
-git diff -- qg.yaml .github/workflows .quality-graph/manifest.json
+uv run qg generated-files
 ```
 
-Generation writes two workflows and one expanded manifest. Review commands, third-party Actions,
-permissions, dependencies, and the exact runtime SHA before committing.
+Generation writes three workflows, one expanded manifest and a managed `.prettierignore` block.
+Review commands, third-party Actions, permissions, dependencies, and the exact runtime SHA
+before committing.
 
 ## 4. Commit the complete source/output set
 
 ```bash
-git add pyproject.toml uv.lock qg.yaml .github/workflows .quality-graph
+git add pyproject.toml uv.lock qg.yaml .github/workflows .quality-graph/manifest.json .prettierignore
+git diff --cached
 git commit -m "add quality graph"
 ```
 

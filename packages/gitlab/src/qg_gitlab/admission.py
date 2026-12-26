@@ -9,6 +9,8 @@ from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
+import httpx
+
 from qg_gitlab.api import GitLabError, HttpGitLab, integer, object_value
 from qg_gitlab.compiler import admission_job_name, graph_digest, job_name
 from quality_graph_core.result import FailureKind, GitLabProvenance, Result, ResultStatus
@@ -93,10 +95,18 @@ def archive_result(payload: bytes, path: str) -> Result:
         return Result.from_json(candidates[0])
 
 
-def admit(api: HttpGitLab, expectation: Expectation) -> dict[str, NodeEvidence]:
-    """Resolve the current execution of each job before downloading any result."""
+def current_jobs(api: HttpGitLab, expectation: Expectation) -> tuple[dict[str, JsonValue], ...]:
+    """Read the current, non-retried job set for this pipeline."""
     endpoint = f"/projects/{expectation.project_id}/pipelines/{expectation.pipeline_id}/jobs"
-    jobs = tuple(api.pages(f"{endpoint}?include_retried=false"))
+    return tuple(api.pages(f"{endpoint}?include_retried=false"))
+
+
+def admit(
+    api: HttpGitLab, expectation: Expectation, jobs: tuple[dict[str, JsonValue], ...] | None = None
+) -> dict[str, NodeEvidence]:
+    """Resolve the current execution of each job before downloading any result."""
+    if jobs is None:
+        jobs = current_jobs(api, expectation)
     output: dict[str, NodeEvidence] = {BOOTSTRAP_KEY: _bootstrap(expectation, jobs)}
     for node in expectation.graph.nodes:
         matches = tuple(
@@ -109,7 +119,14 @@ def admit(api: HttpGitLab, expectation: Expectation) -> dict[str, NodeEvidence]:
             continue
         try:
             output[node.id] = _admit_job(api, expectation, node, matches[0])
-        except (GitLabError, OSError, TypeError, ValueError, zipfile.BadZipFile) as error:
+        except (
+            GitLabError,
+            OSError,
+            TypeError,
+            ValueError,
+            zipfile.BadZipFile,
+            httpx.HTTPError,
+        ) as error:
             identity = matches[0].get("id")
             url = matches[0].get("web_url")
             output[node.id] = NodeEvidence(
@@ -119,7 +136,9 @@ def admit(api: HttpGitLab, expectation: Expectation) -> dict[str, NodeEvidence]:
                 if isinstance(identity, int) and not isinstance(identity, bool) and identity > 0
                 else None,
                 url if isinstance(url, str) else "",
-                reason=str(error),
+                reason="GitLab artifact transport failure"
+                if isinstance(error, httpx.HTTPError)
+                else str(error),
             )
         status = matches[0].get("status")
         output[node.id] = replace(

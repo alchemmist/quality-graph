@@ -426,3 +426,19 @@ def test_gitlab_rejects_conditional_flows_instead_of_running_both_paths() -> Non
     graph = Graph.from_yaml(yaml.safe_dump(source))
     with pytest.raises(ValueError, match="GitLab does not support decision nodes"):
         compile_graph(graph)
+
+
+def test_gitlab_rejects_fifty_tags() -> None:
+    value = yaml.safe_load(starter("main"))
+    value["provider"]["configuration"]["runner-tags"] = [f"tag{i}" for i in range(50)]
+    with pytest.raises(ValueError, match="fewer than 50"):
+        compile_graph(Graph.from_yaml(yaml.safe_dump(value)))
+
+
+def test_gitlab_warns_on_configurable_needs_limit() -> None:
+    data = yaml.safe_load(starter("main"))
+    nodes = {f"n{i}": {"run": "true"} for i in range(51)}
+    data["nodes"]["quality"]["needs"] = list(nodes)
+    data["nodes"].update(nodes)
+    with pytest.warns(UserWarning, match="default limit of 50 needs"):
+        compile_graph(Graph.from_yaml(yaml.safe_dump(data)))

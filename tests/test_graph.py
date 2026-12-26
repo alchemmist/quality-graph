@@ -595,3 +595,14 @@ def test_programmatic_decision_cannot_replace_operation_or_use_unknown_ports() -
 def test_decisions_require_graph_dependencies(settings: str) -> None:
     with pytest.raises(ValueError, match="require graph dependencies"):
         Graph.from_yaml(DECISION_FLOW.replace("trigger: pull-request", settings))
+
+
+def test_deep_reverse_dependencies_and_profiles_are_iterative() -> None:
+    profiles = "".join(f"  p{i}: {{extends: p{i - 1}}}\n" for i in range(1100, 0, -1))
+    nodes = "".join(f"  n{i}: {{run: echo, needs: [n{i - 1}]}}\n" for i in range(1100, 0, -1))
+    graph = Graph.from_yaml(
+        f"version: 0\nprofiles:\n  default: {{}}\n{profiles}  p0: {{runner: linux}}\n"
+        f"nodes:\n{nodes}  n0: {{run: echo}}\n"
+    )
+    assert graph.expanded_profiles()["p1100"].runner == "linux"
+    assert graph.node_order()[-1] == "n1100"

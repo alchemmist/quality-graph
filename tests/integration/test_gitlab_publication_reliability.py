@@ -197,9 +197,9 @@ def test_concurrent_summary_writes_cannot_duplicate_managed_notes(
     fake_gitlab.reset(scenario(fake_gitlab, [result_for(fake_gitlab)]))
 
     def admit_with_concurrent_publisher(
-        api: HttpGitLab, expected: Expectation
+        api: HttpGitLab, expected: Expectation, jobs: tuple[dict[str, JsonValue], ...]
     ) -> dict[str, NodeEvidence]:
-        evidence = admit(api, expected)
+        evidence = admit(api, expected, jobs)
         api.request(
             "POST",
             f"/projects/{expected.target_project_id}/merge_requests/{expected.merge_request}/notes",

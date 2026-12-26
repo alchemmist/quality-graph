@@ -255,3 +255,20 @@ def test_lua_collects_after_single_command(tmp_path: Path, monkeypatch: pytest.M
     assert report.findings[0].message == "broken\n"
     assert report.metrics[0].value == "1"
     assert report.diagnostics[0].message == "Ran tool"
+
+
+def test_gitlab_push_enforces_warning_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prepare(tmp_path, monkeypatch, "true")
+    path = tmp_path / "qg.yaml"
+    data = yaml.safe_load(path.read_text())
+    data["nodes"]["quality"].update(
+        {
+            "policy": {"blocking-severities": ["error", "warning"]},
+            "results": {"sarif": "report.json"},
+        }
+    )
+    path.write_text(yaml.safe_dump(data))
+    (tmp_path / "report.json").write_text('{"runs":[{"results":[{"message":{"text":"warning"}}]}]}')
+    assert runtime.execute(tmp_path, "push", "quality") == 10

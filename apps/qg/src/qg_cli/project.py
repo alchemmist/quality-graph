@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Literal, Self
@@ -85,16 +86,16 @@ class Project:
             ):
                 message = f"Refusing to remove an unmanaged retired workflow: {path}"
                 raise ValueError(message)
-        for path in retired:
-            if path.exists():
-                path.unlink()
         for item in generated.files:
             path = self.root / item.path
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(item.content)
+            _atomic_write(path, item.content)
         ignore_path = self.root / PRETTIER_IGNORE_PATH
         if not ignore_path.is_file() or ignore_path.read_text() != prettier_ignore:
-            ignore_path.write_text(prettier_ignore)
+            _atomic_write(ignore_path, prettier_ignore)
+        for path in retired:
+            if path.exists():
+                path.unlink()
         return generated
 
     def _validate_output_paths(self, generated: GeneratedProject, *, writing: bool = False) -> None:
@@ -243,6 +244,15 @@ class Project:
         root.mkdir(parents=True, exist_ok=True)
         configuration.write_text(source)
         return cls(root, graph, provider)
+
+
+def _atomic_write(path: Path, content: str) -> None:
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory) / path.name
+        staged.write_text(content)
+        if path.exists():
+            staged.chmod(path.stat().st_mode & 0o777)
+        staged.replace(path)
 
 
 def _can_replace(item: GeneratedFile, path: Path) -> bool:

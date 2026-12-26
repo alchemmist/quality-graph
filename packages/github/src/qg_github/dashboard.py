@@ -264,7 +264,15 @@ def render_dashboard(model: DashboardModel) -> str:
         candidate = _render(replace(model, control_groups=groups))
         if _fits(candidate):
             selected = proposed
-    return _render(replace(model, control_groups=_selected_groups(model, selected)))
+    reduced = _render(replace(model, control_groups=_selected_groups(model, selected)))
+    if _fits(reduced):
+        return reduced
+    body, _, footer = reduced.rstrip().rpartition("\n")
+    notice = "\n\n_Report truncated; see workflow for details._\n\n"
+    budget = (
+        GITHUB_COMMENT_BODY_LIMIT - len(marker(DASHBOARD_MARKER)) - len(footer) - len(notice) - 3
+    )
+    return body[:budget].rpartition("\n")[0] + notice + footer + "\n"
 
 
 def dashboard_metric(result: Result | None) -> str:

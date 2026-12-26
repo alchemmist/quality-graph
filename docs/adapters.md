@@ -50,6 +50,8 @@ SARIF levels map to notice, warning, and error. The adapter reads rule IDs, text
 messages, partial fingerprints, and the first physical source location. An explicit result
 level takes precedence. Without one, failures inherit the driver rule's default level by
 index or ID within the run, falling back to warning. Other result kinds default to notice.
+Only `none`, `note`, `warning` and `error` are accepted. If invocations are supplied, each
+must report `executionSuccessful: true`; an incomplete analysis is an adapter failure.
 
 ## JUnit XML
 

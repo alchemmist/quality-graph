@@ -23,6 +23,7 @@ DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 MAX_FINDINGS = 10_000
+MAX_CONTROLS = 2 * MAX_FINDINGS + 1
 
 
 class ResultStatus(StrEnum):
@@ -557,7 +558,7 @@ class Result:
         _bounded_collection(self.findings, "findings", MAX_FINDINGS)
         _bounded_collection(self.annotations, "annotations", 10_000)
         _bounded_collection(self.diagnostics, "diagnostics", 100)
-        _bounded_collection(self.controls, "controls", 10_000)
+        _bounded_collection(self.controls, "controls", MAX_CONTROLS)
         _bounded_collection(self.notes, "notes", 100)
         for note in self.notes:
             _bounded_text(note, "result note", minimum=1, maximum=1_000)
