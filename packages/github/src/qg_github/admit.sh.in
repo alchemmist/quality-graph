@@ -1,0 +1,23 @@
+branch=$(gh api "repos/$GITHUB_REPOSITORY/branches/$GITHUB_REF_NAME")
+jq -e '.protected == true and .commit.sha == env.GITHUB_SHA' <<< "$branch" >/dev/null
+status=$(curl --write-out '%{http_code}' --output state.json --proto '=https' --max-time 30 --fail --silent --show-error \
+  -H "Authorization: Bearer ${LEASE_TOKEN:?}" --json @request.json "${RESOLVER:?}")
+test "$status" = 200
+jq -se 'length == 1 and (.[0] | type == "object")' state.json >/dev/null
+jq -e '.request == input and (.reason | test("^[a-z-]+$")) and (.base_sha | type == "string" and test("^[0-9a-f]{40}$") and length == 40)' state.json request.json >/dev/null
+base=$(jq -r .base_sha state.json)
+reason=$(jq -er '.reason | select(contains("\n") | not)' state.json)
+case "$reason" in
+  admitted)
+    export BASE_SHA="$base"
+    gh api "repos/$GITHUB_REPOSITORY/compare/$base...$GITHUB_SHA" |
+      jq -e '.status == "ahead" and .base_commit.sha == env.BASE_SHA and
+        .merge_base_commit.sha == env.BASE_SHA' >/dev/null ;;
+  unchanged) test "$base" = "$GITHUB_SHA" ;;
+  quality-failed|retry-exhausted) test "$base" != "$GITHUB_SHA" ;;
+  busy) ;;
+  *) exit 1 ;;
+esac
+jq '. + (input | {reason,base_sha})' request.json state.json > admission.json
+printf 'reason=%s\nbase=%s\n' "$reason" "$base" >> "$GITHUB_OUTPUT"
+printf 'Release train: **%s** %s → %s\n' "$reason" "$base" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

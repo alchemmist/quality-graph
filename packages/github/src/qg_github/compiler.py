@@ -20,6 +20,7 @@ from qg_github.decisions import (
     path_plan,
     routing_contract,
 )
+from qg_github.train import configure_train
 from quality_graph_core.graph import (
     DependencyPolicy,
     Flow,
@@ -31,6 +32,7 @@ from quality_graph_core.graph import (
     Profile,
     Step,
 )
+from quality_graph_core.json_values import JSON
 from quality_graph_core.projection import project_event
 from quality_graph_core.provider import (
     GeneratedFile,
@@ -72,12 +74,13 @@ PERMISSION_NAMES = {
 }
 INVALID_BRANCH_CHARACTER_RE = re.compile(r"[\x00-\x20\x7f ~^:?*\[\\]")
 MAX_BRANCH_NAME_LENGTH = 255
+TRAIN_WORKFLOW = PurePosixPath(".github/workflows/quality-graph-train.yml")
 SUPPORTED_EVENTS = ("pull-request", "push")
 
 CAPABILITIES = ProviderCapabilities(
-    events=frozenset(SUPPORTED_EVENTS),
+    events=frozenset((*SUPPORTED_EVENTS, "release-train")),
     presentations={
-        "none": frozenset(SUPPORTED_EVENTS),
+        "none": frozenset((*SUPPORTED_EVENTS, "release-train")),
         "github-pr": frozenset({"pull-request"}),
     },
     profile_defaults=ProfileDefaults("ubuntu-latest", {"contents": "read"}),
@@ -127,9 +130,14 @@ def _validate_github_graph(graph: Graph) -> _GitHubConfiguration:
         message = f"GitHub provider cannot compile provider '{graph.provider.name}'"
         raise ValueError(message)
     CAPABILITIES.validate(graph)
-    unknown = graph.provider.values.keys() - {"default-branch", "runtime", "merge"}
+    unknown = graph.provider.values.keys() - {"default-branch", "runtime", "merge", "release-train"}
     if unknown:
         message = f"GitHub provider contains unknown configuration: {', '.join(sorted(unknown))}"
+        raise ValueError(message)
+    if ("release-train" in graph.provider.values) != any(
+        flow.trigger == "release-train" for flow in graph.flows
+    ):
+        message = "release-train requires matching flow and provider configuration"
         raise ValueError(message)
     runtime = graph.provider.values.get("runtime")
     if not isinstance(runtime, dict):
@@ -214,7 +222,7 @@ def _event_projections(graph: Graph) -> tuple[EventProjection, ...]:
     if graph.flows:
         return tuple(
             EventProjection(
-                "push" if flow.trigger == "push" else "pull-request",
+                flow.trigger,
                 project_event(graph, flow.trigger, flow_id=flow.id).nodes,
                 flow.dependencies,
             )
@@ -260,7 +268,7 @@ def project_graph(graph: Graph, event: str) -> Graph:
 
 
 def _validate_explicit_flows(graph: Graph) -> None:
-    for trigger in SUPPORTED_EVENTS:
+    for trigger in (*SUPPORTED_EVENTS, "release-train"):
         selected = [flow for flow in graph.flows if flow.trigger == trigger]
         if len(selected) > 1:
             message = f"GitHub supports one {trigger} flow per declaration"
@@ -394,12 +402,14 @@ def compile_graph(graph: Graph) -> GeneratedProject:
         ),
         _managed_file(GRAPH_MANIFEST, _canonical_json(manifest)),
     )
-    return GeneratedProject(digest, files)
+    return GeneratedProject(digest, files, (TRAIN_WORKFLOW,))
 
 
 def _compile_flows(graph: Graph, configuration: _GitHubConfiguration) -> GeneratedProject:
     manifest = _manifest_value(graph, configuration)
     profiles = graph.expanded_profiles(CAPABILITIES.profile_defaults)
+    if "release-train" in graph.provider.values:
+        manifest["releaseTrain"] = graph.provider.values["release-train"]
     manifest.pop("nodes")
     manifest["manifestVersion"] = 1
     operations: dict[str, JsonValue] = {}
@@ -423,11 +433,22 @@ def _compile_flows(graph: Graph, configuration: _GitHubConfiguration) -> Generat
                 "cancel-in-progress": False,
             }
         if flow.trigger == "push":
+            path = PUSH_WORKFLOW
             workflow["on"] = {"push": {"branches": list(flow.branches)}}
-        else:
+        elif flow.trigger == "pull-request":
+            path = EXECUTION_WORKFLOW
             workflow["on"] = {"pull_request": {"branches": [configuration.default_branch]}}
-        path = EXECUTION_WORKFLOW if flow.trigger == "pull-request" else PUSH_WORKFLOW
-        files.append(_managed_file(path, _yaml_file(workflow, width=1_000)))
+        else:
+            path = TRAIN_WORKFLOW
+            configure_train(
+                workflow,
+                flow,
+                JSON.object(graph.provider.values["release-train"], "release-train"),
+                digest,
+                configuration.upload_artifact_action,
+            )
+        width = 80 if path == TRAIN_WORKFLOW else 1_000
+        files.append(_managed_file(path, _yaml_file(workflow, width=width)))
     if any(flow.presentation == "github-pr" for flow in graph.flows):
         files.append(
             _managed_file(
@@ -439,7 +460,7 @@ def _compile_flows(graph: Graph, configuration: _GitHubConfiguration) -> Generat
     paths = {item.path for item in files}
     retired = tuple(
         path
-        for path in (EXECUTION_WORKFLOW, PUSH_WORKFLOW, PUBLICATION_WORKFLOW)
+        for path in (EXECUTION_WORKFLOW, PUSH_WORKFLOW, PUBLICATION_WORKFLOW, TRAIN_WORKFLOW)
         if path not in paths
     )
     return GeneratedProject(digest, tuple(files), retired)
