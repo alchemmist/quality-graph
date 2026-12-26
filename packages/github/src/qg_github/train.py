@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 
 
 MIN_INTERVAL = 5
+GITHUB_AUTH_EXPRESSION = "${{ github.token }}"
+LEASE_AUTH_EXPRESSION = "${{ secrets.QG_LEASE_TOKEN }}"
 
 
 def _schedule(value: JsonValue) -> str:
@@ -118,7 +120,7 @@ def configure_train(
     identity: dict[str, JsonValue] = {
         "FLOW": flow.id,
         "GRAPH": digest,
-        "GH_TOKEN": "${{ github.token }}",
+        "GH_TOKEN": GITHUB_AUTH_EXPRESSION,
     }
     jobs["qg-admit"] = {
         "if": (
@@ -145,7 +147,7 @@ def configure_train(
                 "env": {
                     **identity,
                     "RESOLVER": "${{ vars.QG_RESOLVER }}",
-                    "LEASE_TOKEN": "${{ secrets.QG_LEASE_TOKEN }}",
+                    "LEASE_TOKEN": LEASE_AUTH_EXPRESSION,
                 },
             },
             _receipt(upload, "admission"),
