@@ -203,6 +203,7 @@ def commits(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str, str]:
     git("commit", "-m", "head")
     head = git("rev-parse", "HEAD").decode().strip()
     git("update-ref", "refs/pull/42/head", head)
+    git("update-ref", "refs/pull/43/head", base)
     return server.as_uri(), base, head
 
 
@@ -211,6 +212,8 @@ def commits(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str, str]:
     [
         ("pull_request", "src/**", "decision=true\n"),
         ("pull_request", "src/*.py", "decision=false\n"),
+        ("moved-ref", "src/**", "decision=true\n"),
+        ("missing-number", "src/**", "error"),
         ("pull_request", "base-only", "decision=false\n"),
         ("push", "base-only", "decision=true\n"),
         ("push", "docs/**", "decision=false\n"),
@@ -222,7 +225,7 @@ def test_changed_uses_merge_base_for_pr_but_exact_range_for_push(
     tmp_path: Path, commits: tuple[str, str, str], case: str, pattern: str, expected: str
 ) -> None:
     server, base, head = commits
-    event = "pull_request" if case == "pull_request" else "push"
+    event = "pull_request" if case in {"pull_request", "moved-ref", "missing-number"} else "push"
     if case == "new-branch":
         base = "0" * 40
     if case == "missing-commit":
@@ -230,7 +233,14 @@ def test_changed_uses_merge_base_for_pr_but_exact_range_for_push(
     payload = tmp_path / "event.json"
     payload.write_text(
         json.dumps(
-            {"number": 42, "pull_request": {"base": {"sha": base}, "head": {"sha": head}}}
+            {
+                **(
+                    {}
+                    if case == "missing-number"
+                    else {"number": 43 if case == "moved-ref" else 42}
+                ),
+                "pull_request": {"base": {"sha": base}, "head": {"sha": head}},
+            }
             if event == "pull_request"
             else {"before": base, "after": head}
         )
