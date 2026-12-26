@@ -141,8 +141,8 @@ def _validate_github_graph(graph: Graph) -> _GitHubConfiguration:
     action = _runtime_action(runtime.get("action"), "runtime")
     publisher_action = _runtime_action(runtime.get("publisher-action", action), "publisher")
     publication = runtime.get("publication", "workflow-run")
-    if publication not in ("workflow-run", "scheduled"):
-        message = "GitHub runtime publication must be workflow-run or scheduled"
+    if publication not in ("workflow-run", "scheduled", "hybrid"):
+        message = "GitHub runtime publication must be workflow-run, scheduled or hybrid"
         raise ValueError(message)
     upload_artifact_action = _upload_artifact_action(runtime)
     default_branch = _default_branch(graph.provider.values.get("default-branch"))
@@ -821,10 +821,19 @@ def _workflow_step(step: Step) -> dict[str, JsonValue]:
 def _publication_yaml(configuration: _GitHubConfiguration) -> str:
     filename = (
         "scheduled-publisher.yaml.in"
-        if configuration.publication == "scheduled"
+        if configuration.publication != "workflow-run"
         else "publisher.yaml.in"
     )
     template = resource_files("qg_github").joinpath(filename).read_text(encoding="utf-8")
+    hybrid = configuration.publication == "hybrid"
+    trigger = "  workflow_run:\n    workflows: [Quality Graph]\n    types: [completed]\n"
+    condition = (
+        " ||\n       (github.event_name == 'workflow_run' && "
+        "github.event.workflow_run.event == 'pull_request')"
+    )
+    template = template.replace("@COMPLETION_TRIGGER@", trigger if hybrid else "").replace(
+        "@COMPLETION_CONDITION@", condition if hybrid else ""
+    )
     template += resource_files("qg_github").joinpath("recovery.yaml.in").read_text(encoding="utf-8")
     return GENERATED_HEADER + template.replace("@PUBLISHER_ACTION@", configuration.publisher_action)
 
