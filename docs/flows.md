@@ -341,19 +341,19 @@ image in your release commands.
 
 ## One DAG for selective review and full verification
 
-Use a compiler and runtime with `selection` support (not v0.2.20). Move the review placements,
+Available since **v0.2.21**. Move the review placements,
 including decisions, into `dags.quality`. Point both flows at it. Move main-only jobs into
 `main.nodes` and implementation differences into `main.overrides`. Compare the generated
 manifest with the old main plan before deleting the duplicate DAG.
 
 This smoke example uses shell commands so it needs no project-specific test runner. Save it
-as `qg.yaml`, replace `SELECTION_RUNTIME_SHA` with your reviewed runtime commit and run `qg generate`.
+as `qg.yaml` and run `qg generate` with the matching CLI and GitHub provider.
 
-<!-- full-selection-example -->
+<!-- docs-smoke: full-selection -->
 
 ```yaml
 version: 0
-runtime: {action: 'alchemmist/quality-graph@SELECTION_RUNTIME_SHA'}
+runtime: {action: 'alchemmist/quality-graph@QG_RELEASE_SHA'}
 profiles: {default: {}}
 operations:
   suite: {run: echo validate}

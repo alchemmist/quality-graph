@@ -46,6 +46,6 @@ let you select checks by changed files, branch or event and join the selected pa
 [Use one DAG for PRs and main](flows.md#one-dag-for-selective-review-and-full-verification):
 run only affected checks on pull requests, then run every check on main. For example,
 keep both test jobs as prerequisites for coverage, but replace diff coverage with a full
-baseline on main. This requires a release newer than v0.2.20 with `selection` support.
+baseline on main. Available since v0.2.21.
 
 [Get started →](quickstart.md)

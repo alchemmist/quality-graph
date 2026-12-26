@@ -13,10 +13,10 @@ from quality_graph_core.graph import Graph
 SOURCE = (
     (Path(__file__).parents[1] / "docs/flows.md")
     .read_text()
-    .split("<!-- full-selection-example -->", 1)[1]
+    .split("<!-- docs-smoke: full-selection -->", 1)[1]
     .split("```yaml", 1)[1]
     .split("```", 1)[0]
-    .replace("SELECTION_RUNTIME_SHA", "1" * 40)
+    .replace("QG_RELEASE_SHA", "1" * 40)
 )
 
 
