@@ -245,7 +245,12 @@ class PathPlan:
         }
 
     def route(self, node: Node, job: dict[str, JsonValue]) -> None:
-        """Inline virtual decision edges, stopping at each real job boundary."""
+        """
+        Inline virtual decision edges, stopping at each real job boundary.
+
+        Force an expression error if GitHub withholds an output after step
+        validation, rather than treating it as an unselected port.
+        """
         needs: dict[str, None] = {}
         guards = {"!cancelled() && !failure()": None}
 
@@ -254,8 +259,6 @@ class PathPlan:
                 needs[self.id] = None
                 guards[f"needs.{self.id}.result == 'success'"] = None
                 output = f"needs.{self.id}.outputs.{key}"
-                # Job outputs may be withheld after step validation. Force an expression
-                # error instead of treating a missing value as an unselected port.
                 valid = f"({output} == 'true' || {output} == 'false')"
                 guards[f"fromJSON({valid} && 'true' || 'invalid')"] = None
                 parent = self.nodes[key]
@@ -301,4 +304,4 @@ def path_plan(nodes: Iterable[Node]) -> PathPlan | None:
     title = "Quality Graph: changed paths"
     while any(n.title == title for n in all_nodes):
         title += " (planner)"
-    return PathPlan("qg_paths", title, changed)  # Underscores are reserved by the node schema.
+    return PathPlan("qg_paths", title, changed)
