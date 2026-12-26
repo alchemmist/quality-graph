@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from qg_gitlab import api as gitlab_api
+from qg_gitlab import publication
 from qg_gitlab.api import HttpGitLab
 from qg_gitlab.compiler import graph_digest, starter
 from qg_gitlab.markers import execution_marker
@@ -18,6 +19,7 @@ from quality_graph_core.graph import Graph
 from quality_graph_core.result import FailureKind, GitLabProvenance, Result, ResultStatus
 
 if TYPE_CHECKING:
+    from qg_gitlab.admission import Expectation
     from quality_graph_core.result import JsonValue
     from tests.integration.fake_gitlab import FakeGitLabScenario
 
@@ -270,3 +272,26 @@ def test_gitlab_retry_updates_the_owned_summary_in_place(
         and request["method"] == "POST"
     ]
     assert len(posts) == 1, "the retry must reuse the existing managed note via PUT"
+
+
+def test_retry_during_admission_drops_stale_status(
+    fake_gitlab: FakeGitLabScenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_gitlab.reset(scenario(fake_gitlab, [result_for(fake_gitlab)]))
+    original = publication.current_jobs
+    calls = 0
+
+    def read(api: HttpGitLab, expected: Expectation) -> tuple[dict[str, JsonValue], ...]:
+        nonlocal calls
+        calls += 1
+        jobs = original(api, expected)
+        if calls == 1:
+            return jobs
+        return tuple(
+            {**row, "id": 95, "status": "running"} if row["id"] == 90 else row for row in jobs
+        )
+
+    monkeypatch.setattr(publication, "current_jobs", read)
+    with HttpGitLab(fake_gitlab.base_url, "publisher-token") as api:
+        assert publish_merge_request(api, 1, 4) is None
+    assert not fake_gitlab.snapshot().get("statuses")

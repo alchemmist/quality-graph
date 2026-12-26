@@ -26,6 +26,7 @@ from qg_gitlab.publication import publish_from_environment
 from quality_graph_core.adapters import AdapterContext
 from quality_graph_core.collection import collect_report
 from quality_graph_core.graph import Graph, LuaAdapter
+from quality_graph_core.policy import enforce_execution
 from quality_graph_core.result import FailureKind, GitLabProvenance, Result
 from quality_graph_core.workspace import read_lua_file
 
@@ -138,6 +139,8 @@ def execute(root: Path, flow_id: str, node_id: str) -> int:
         for step in (*profile.setup, *(node.steps or (node.step,)))
     )
     result = collect(AdapterContext(node.id, node.title, succeeded, context), node, root)
+    if context.merge_request is None or not publishes_mr(graph, flow_id):
+        result = enforce_execution(result, node.policy.blocking_severities)
     output.write_text(result.to_json())
     if result.failure_kind is FailureKind.QUALITY:
         return QUALITY_EXIT_CODE
