@@ -98,13 +98,20 @@ encoded = base64.b64encode(credentials.encode()).decode()
 os.environ["AUTH"] = "Authorization: Basic " + encoded
 new_branch = event == "push" and base == "0" * 40
 if event == "pull_request":
-    # Fetch through the base repository even for forks; diff only the event SHA.
-    refs = [base, f"refs/pull/{int(payload['number'])}/head"]
+    number = payload.get("number")
+    if type(number) is not int or number < 1:
+        raise SystemExit("Invalid pull request number")
+    refs = [f"refs/pull/{number}/head:refs/qg/pr-head", base]
 else:
     refs = [head] if new_branch else [base, head]
 subprocess.run(["git", "init", "--bare", "-q"], check=True)
-subprocess.run(["git", "--config-env=http.extraHeader=AUTH", "fetch", "--no-tags",
-                "--filter=blob:none", url, *refs], check=True)
+fetch = ["git", "--config-env=http.extraHeader=AUTH", "fetch", "--no-tags",
+         "--filter=blob:none", url]
+subprocess.run([*fetch, *refs], check=True)
+if event == "pull_request":
+    tip = subprocess.check_output(["git", "rev-parse", "refs/qg/pr-head"]).decode().strip()
+    if tip != head:
+        subprocess.run([*fetch, head], check=True)
 if new_branch:
     base = subprocess.check_output(["git", "mktree"], input=b"").decode().strip()
 if event == "pull_request":
