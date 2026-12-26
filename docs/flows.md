@@ -168,12 +168,17 @@ For two or more `changed` decisions, the PR workflow uses one read-only planner 
 It fetches the revisions and computes the merge base once, without checking out PR code.
 Each predicate uses a local Git diff with `:(top,glob)` pathspecs. The planner can match
 paths for an inactive decision: that does **not** select either port. Checks still wait
-for their original prerequisites. The manifest and dashboard retain the logical DAG.
+for their original prerequisites. The manifest retains the logical DAG.
 For example, the shared DAG below has seven PR checks and four path decisions: the
 workflow declares eight jobs instead of eleven. Full push selection needs no planner.
 
 Run `qg generate` and `qg validate`, then commit the declaration and generated
-workflows together. In the PR dashboard, follow the labeled edges from each decision.
+workflows together. The same PR comment shows only selected checks, including pending
+ones. While decisions are unresolved, it shows “Determining checks…” and omits
+uncertain branches. The publisher reads decision steps from each run, not the last
+commit diff. Workflow-run mode refreshes on the next poll; scheduled mode takes one
+snapshot per tick and can miss the live phase of short runs. A changed base needs a
+matching workflow run. See the aggregate check summary for routing diagnostics.
 An inactive check needs no result artifact. An unexpected skip on the selected path
 is not a pass. If `lint` fails, `test` is blocked and the gate stays failed; the
 inactive `format` path cannot rescue it.
