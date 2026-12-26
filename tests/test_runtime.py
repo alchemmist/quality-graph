@@ -262,3 +262,32 @@ def test_runtime_module_entrypoint(
 
     with pytest.warns(RuntimeWarning), pytest.raises(SystemExit, match="0"):
         runpy.run_module("qg_github.runtime", run_name="__main__")
+
+
+def test_execution_only_warning_policy(tmp_path: Path) -> None:
+    env = environment(tmp_path) | {
+        "QG_PRESENTATION": "none",
+        "QG_ADAPTER": "sarif",
+        "QG_REPORT_PATH": "report.json",
+        "QG_BLOCKING_SEVERITIES": "warning,error",
+    }
+    (tmp_path / "report.json").write_text('{"runs":[{"results":[{"message":{"text":"warning"}}]}]}')
+    request = CollectionRequest.from_environment(env, {})
+    result = collect(request)
+    assert result.failure_kind is FailureKind.QUALITY
+    assert publish_collection(request, result) == 1
+
+
+def test_controls_fit_for_large_junit(tmp_path: Path) -> None:
+    env = environment(tmp_path) | {
+        "QG_ADAPTER": "junit",
+        "QG_REPORT_PATH": "report.xml",
+        "QG_APPROVAL_FILES": "true",
+        "QG_APPROVAL_FINDINGS": "true",
+        "QG_APPROVAL_NODE": "true",
+    }
+    cases = "".join(f'<testcase name="{i}" file="f{i}"><failure/></testcase>' for i in range(5001))
+    (tmp_path / "report.xml").write_text(f"<testsuite>{cases}</testsuite>")
+    result = collect(CollectionRequest.from_environment(env, event()))
+    assert result.status is ResultStatus.FAILED
+    assert len(result.controls) == 10003

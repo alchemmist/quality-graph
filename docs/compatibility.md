@@ -24,5 +24,13 @@ The stable release will assign explicit graph and result versions, document supp
 windows, and define migrations before publication. Existing version numbers will not be
 silently reinterpreted after that freeze.
 
+When upgrading from 0.2.21, update publishers and pinned runtimes together with the compiler
+before regenerating. Execution-only jobs can now fail on configured warning or notice
+findings even when the command succeeds. A failed command still fails. Child profiles no
+longer implicitly restore `contents: read` denied by the parent. Request it explicitly
+when checkout needs it. File and finding approvals apply only to checks that permit them.
+Result readers must accept up to 20,001 controls (one finding and one file control per
+finding plus a node control); upgrade readers before publishing larger artifacts.
+
 Python 3.12 is the oldest supported interpreter. Development and package smoke checks cover
 Python 3.12 through 3.14.

@@ -103,6 +103,7 @@ jobs:
           approval-findings: 'false'
           approval-files: 'true'
           approval-node: 'true'
+          blocking-severities: error,warning
       - name: Upload Lint result
         if: always()
         uses: actions/upload-artifact@v7

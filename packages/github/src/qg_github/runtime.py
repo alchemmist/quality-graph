@@ -30,7 +30,7 @@ from quality_graph_core.adapters import AdapterContext
 from quality_graph_core.collection import collect_report
 from quality_graph_core.graph import AdapterKind, ApprovalPolicy, LuaAdapter
 from quality_graph_core.json_values import JSON
-from quality_graph_core.policy import ApprovalTarget, policy_controls
+from quality_graph_core.policy import ApprovalTarget, enforce_execution, policy_controls
 from quality_graph_core.result import (
     ControlKind,
     FailureKind,
@@ -38,6 +38,7 @@ from quality_graph_core.result import (
     Provenance,
     Result,
     ResultStatus,
+    Severity,
 )
 
 if TYPE_CHECKING:
@@ -58,6 +59,7 @@ class CollectionRequest:
     approval_policy: ApprovalPolicy
     presentation: str = "github-pr"
     lua: LuaAdapter | None = None
+    blocking_severities: tuple[Severity, ...] = ()
 
     @classmethod
     def from_environment(
@@ -107,6 +109,11 @@ class CollectionRequest:
             )
             if adapter is AdapterKind.LUA
             else None,
+            tuple(
+                Severity(level)
+                for level in environment.get("QG_BLOCKING_SEVERITIES", "").split(",")
+                if level
+            ),
         )
 
 
@@ -119,7 +126,7 @@ def collect(request: CollectionRequest) -> Result:
         request.report_path,
         lua=request.lua,
     )
-    return _with_policy_controls(request, result)
+    return _with_policy_controls(request, enforce_execution(result, request.blocking_severities))
 
 
 def _with_policy_controls(request: CollectionRequest, result: Result) -> Result:

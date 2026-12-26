@@ -21,6 +21,12 @@ only after admission, preserving approvals of valid quality findings. The publis
 administrator commands share this admission path. First attempts accept only attempt-1 artifacts
 and need no historical job lookup.
 
+The event publisher serializes associated runs by PR number, falling back to head SHA for
+empty associations. The queue includes live observation, so a newer job can wait for an
+older watcher to notice supersession. This is not a transaction across GitHub resources.
+Do not run two publisher modes in parallel. Inconsistent run pages and missing attempts
+defer publication rather than authorize a write.
+
 One publisher invocation owns the live dashboard for the complete workflow run. It polls
 authoritative GitHub job state and merges every node by its stable graph identity, so parallel
 jobs cannot overwrite each other's lifecycle. The watcher finalizes artifact-derived state when

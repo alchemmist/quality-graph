@@ -553,3 +553,16 @@ def test_manifest_binds_event_selection_without_execution_overrides() -> None:
         "lint": ["pull-request"],
     }
     assert manifest["execution"]["push"] == {"dependencies": "graph"}
+
+
+def test_child_inherits_explicit_permission_denial_and_pr_writers_share_group() -> None:
+    graph = Graph.from_yaml(
+        GRAPH.replace(
+            "runner: ubuntu-latest", "runner: ubuntu-latest\n    permissions: {contents: none}"
+        )
+    )
+    files = {f.path: yaml.safe_load(f.content) for f in compile_graph(graph).files}
+    assert files[EXECUTION_WORKFLOW]["jobs"]["lint"]["permissions"]["contents"] == "none"
+    lock = files[PUBLICATION_WORKFLOW]["jobs"]["publish"]["concurrency"]
+    assert "pull_requests[0].number" in lock["group"]
+    assert lock["queue"] == "max"
