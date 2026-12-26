@@ -231,6 +231,7 @@ def test_generated_files_command_prints_machine_readable_paths(
         ".github/workflows/quality-graph.yml",
         ".github/workflows/quality-graph-push.yml",
         ".github/workflows/quality-graph-publish.yml",
+        ".github/workflows/quality-graph-push-check.yml",
         ".quality-graph/manifest.json",
     ]
 

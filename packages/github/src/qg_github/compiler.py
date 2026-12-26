@@ -51,6 +51,7 @@ GENERATED_NOTICE = (
 )
 GENERATED_HEADER = f"# {GENERATED_NOTICE}\n---\n"
 EXECUTION_WORKFLOW = PurePosixPath(".github/workflows/quality-graph.yml")
+PUSH_CHECK = PurePosixPath(".github/workflows/quality-graph-push-check.yml")
 PUSH_WORKFLOW = PurePosixPath(".github/workflows/quality-graph-push.yml")
 PUBLICATION_WORKFLOW = PurePosixPath(".github/workflows/quality-graph-publish.yml")
 GRAPH_MANIFEST = PurePosixPath(".quality-graph/manifest.json")
@@ -363,6 +364,11 @@ def _managed_file(path: PurePosixPath, content: str) -> GeneratedFile:
     return GeneratedFile(path, content, overwrite_marker=GENERATED_HEADER)
 
 
+def _push_check() -> GeneratedFile:
+    template = resource_files("qg_github").joinpath("push-check.yaml.in")
+    return _managed_file(PUSH_CHECK, GENERATED_HEADER + template.read_text(encoding="utf-8"))
+
+
 def compile_graph(graph: Graph) -> GeneratedProject:
     """Compile one graph through the public declaration seam."""
     configuration = _validate_github_graph(graph)
@@ -400,6 +406,7 @@ def compile_graph(graph: Graph) -> GeneratedProject:
             PUBLICATION_WORKFLOW,
             _publication_yaml(configuration),
         ),
+        _push_check(),
         _managed_file(GRAPH_MANIFEST, _canonical_json(manifest)),
     )
     return GeneratedProject(digest, files, (TRAIN_WORKFLOW,))
@@ -456,11 +463,19 @@ def _compile_flows(graph: Graph, configuration: _GitHubConfiguration) -> Generat
                 _publication_yaml(configuration),
             )
         )
+    if any(flow.trigger == "push" for flow in graph.flows):
+        files.append(_push_check())
     files.append(_managed_file(GRAPH_MANIFEST, _canonical_json(manifest)))
     paths = {item.path for item in files}
     retired = tuple(
         path
-        for path in (EXECUTION_WORKFLOW, PUSH_WORKFLOW, PUBLICATION_WORKFLOW, TRAIN_WORKFLOW)
+        for path in (
+            EXECUTION_WORKFLOW,
+            PUSH_WORKFLOW,
+            PUBLICATION_WORKFLOW,
+            PUSH_CHECK,
+            TRAIN_WORKFLOW,
+        )
         if path not in paths
     )
     return GeneratedProject(digest, tuple(files), retired)

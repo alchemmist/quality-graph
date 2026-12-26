@@ -16,5 +16,6 @@ def test_example_repository_uses_public_graph_and_generated_interfaces(ecosystem
         ".github/workflows/quality-graph.yml",
         ".github/workflows/quality-graph-push.yml",
         ".github/workflows/quality-graph-publish.yml",
+        ".github/workflows/quality-graph-push-check.yml",
         ".quality-graph/manifest.json",
     }
