@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from graphlib import TopologicalSorter
 from typing import TYPE_CHECKING, cast
 
 import yaml
@@ -522,7 +523,7 @@ def _parse_graph(data: dict[str, JsonValue]) -> Graph:
         _parse_execution(_mapping(data.get("execution", {}), "execution")),
         operations,
         tuple(
-            _parse_flow(name, JSON.object(value, f"flow {name}"), dags, contracts)
+            _parse_flow(name, JSON.object(value, f"flow {name}"), dags, contracts, profiles_parsed)
             for name, value in _mapping(data.get("flows", {}), "flows").items()
         ),
     )
@@ -683,10 +684,20 @@ def _parse_flow(
     data: dict[str, JsonValue],
     dags: Mapping[str, tuple[FlowNode, ...]],
     contracts: Mapping[str, Operation],
+    profiles: tuple[Profile, ...],
 ) -> Flow:
     _reject_unknown(
         data,
-        {"trigger", "nodes", "dependencies", "presentation", "concurrency", "dag", "overrides"},
+        {
+            "trigger",
+            "nodes",
+            "dependencies",
+            "presentation",
+            "concurrency",
+            "dag",
+            "overrides",
+            "selection",
+        },
         f"flow {name}",
     )
     trigger, branches = _parse_trigger(data.get("trigger"))
@@ -699,7 +710,7 @@ def _parse_flow(
         and contracts[node.operation].policy.blocking
     )
     nodes = shared + _placements(_mapping(data.get("nodes", {}), f"flow {name} nodes"), required)
-    return Flow(
+    flow = Flow(
         name,
         trigger,
         tuple(nodes),
@@ -716,6 +727,50 @@ def _parse_flow(
         branches,
         JSON.optional_string(data.get("concurrency"), "flow concurrency"),
     )
+    selection = data.get("selection", "selective")
+    if selection == "selective":
+        return flow
+    if selection != "full" or not shared:
+        message = f"flow {name}: selection must be selective or full (full requires a shared DAG)"
+        raise ValueError(message)
+    _validate_flow(flow, contracts, profiles)
+    return replace(flow, nodes=_full_selection(flow))
+
+
+def _full_selection(flow: Flow) -> tuple[FlowNode, ...]:
+    """
+    Contract change selectors to their nearest real prerequisites, in needs order.
+
+    The frontier stops at each real job. Route ancestry instead crosses jobs, so a
+    false edge can only bypass a path downstream of the same selector's true port.
+    Validate the original flow before contracting it; Graph validates the result.
+    """
+    nodes = {node.id: node for node in flow.nodes}
+    frontier: dict[str, tuple[str, ...]] = {}
+    routes: dict[str, set[str]] = {}
+    projected: dict[str, FlowNode] = {}
+    for key in TopologicalSorter({node.id: node.needs for node in flow.nodes}).static_order():
+        node = nodes[key]
+        active = [parent for parent in node.needs if node.ports.get(parent, True)]
+        routes[key] = {selector for parent in active for selector in routes[parent]}
+        for selector, port in node.ports.items():
+            if not port and not (node.join_active and selector in routes[key]):
+                message = (
+                    f"flow {flow.id}: {selector}.false at {key} is not a bypass; "
+                    "full selection requires an active join with the true route"
+                )
+                raise ValueError(message)
+        needs = tuple(dict.fromkeys(check for parent in active for check in frontier[parent]))
+        if node.condition is None:
+            projected[key] = replace(node, needs=needs, ports={}, join_active=False)
+            frontier[key] = (key,)
+        else:
+            if "changed" not in node.condition:
+                message = f"flow {flow.id}: full selection cannot remove non-change decision {key}"
+                raise ValueError(message)
+            routes[key].add(key)
+            frontier[key] = needs
+    return tuple(projected[key] for key in nodes if key in projected)
 
 
 def _parse_trigger(

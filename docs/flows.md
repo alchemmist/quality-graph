@@ -338,3 +338,89 @@ or is skipped. `audit` runs but does not gate release. An optional job explicitl
 prerequisite still gates its dependents. The push workflow runs each placement once, without
 reading PR artifacts. Each job has a fresh workspace: arrange storage and credentials for the
 image in your release commands.
+
+## One DAG for selective review and full verification
+
+Use a compiler and runtime with `selection` support (not v0.2.20). Move the review placements,
+including decisions, into `dags.quality`. Point both flows at it. Move main-only jobs into
+`main.nodes` and implementation differences into `main.overrides`. Compare the generated
+manifest with the old main plan before deleting the duplicate DAG.
+
+This smoke example uses shell commands so it needs no project-specific test runner. Save it
+as `qg.yaml`, replace `SELECTION_RUNTIME_SHA` with your reviewed runtime commit and run `qg generate`.
+
+<!-- full-selection-example -->
+
+```yaml
+version: 0
+runtime: {action: 'alchemmist/quality-graph@SELECTION_RUNTIME_SHA'}
+profiles: {default: {}}
+operations:
+  suite: {run: echo validate}
+  browser: {run: echo browser}
+  build: {run: echo build}
+  unit: {run: echo unit}
+  integration: {run: echo integration}
+  diff: {run: echo diff, diff-only: true}
+  baseline: {run: echo baseline, env: {BASE: '${{ github.event.before }}'}}
+  audit: {run: echo audit, policy: {blocking: false}}
+  accept: {run: echo accepted}
+  image: {run: echo image}
+dags:
+  quality:
+    suite: {}
+    ui: {type: decision, condition: {changed: ['web/**']}, needs: [suite]}
+    browser: {needs: [ui.true]}
+    bundle:
+      type: decision
+      condition: {changed: ['web/**', 'build/**']}
+      needs: [browser, ui.false]
+      join: active
+    build: {needs: [bundle.true]}
+    backend: {type: decision, condition: {changed: ['server/**']}, needs: [suite]}
+    tests: {type: decision, condition: {changed: ['server/src/**']}, needs: [backend.true]}
+    unit: {needs: [tests.true]}
+    integration: {needs: [tests.true]}
+    coverage: {operation: diff, needs: [unit, integration]}
+    audit: {}
+flows:
+  review: {trigger: pull-request, presentation: github-pr, dag: quality, selection: selective}
+  main:
+    trigger: {push: {branches: [main]}}
+    dag: quality
+    selection: full
+    overrides: {coverage: baseline}
+    nodes:
+      accept: {after-required: true}
+      image: {needs: [accept]}
+```
+
+- `selective` (also the default) keeps the declared routes. A build-only change reaches
+  `bundle` through `ui.false`. A failed browser job cannot take that bypass.
+- `full` requires a shared DAG and applies to the whole flow, including local extensions.
+  Every `changed` selector takes its true route. Follow each incoming edge backwards through
+  selectors until you hit checks: those are the job's prerequisites. Keep each once, in
+  `needs` order. A selector with no prerequisites contributes none. Active joins now require
+  **all** selected producers. No change detection jobs run on main.
+- A `.false` edge is a bypass only at `join: active` with another path from that selector's
+  true port. Here `build` needs `browser`, not just `suite`. Separate artifact producers
+  on opposite ports are rejected: use one logical node and an operation override instead.
+  `branch` and `event` decisions are rejected, not treated as authorization.
+- `after-required` includes the shared blocking checks after overrides, not `audit` or
+  decisions. Explicit local prerequisites still apply. Use the gate on the full flow:
+  a selective job skipped by routing is not a successful GitHub prerequisite.
+
+Inspect the concrete plans with
+`jq '.flows | map_values([.nodes[] | {id, operation, needs}])' .quality-graph/manifest.json`
+(or select `.flows.main.nodes` directly). For generated execution workflows run
+`actionlint -shellcheck= .github/workflows/quality-graph{,-push}.yml`. Older actionlint
+versions may not understand the separate publisher's `queue` key; see `make lint`.
+
+**Full selection does not mean full analysis.** Commands and `BASE` are not rewritten.
+For example, have `unit` and `integration` upload separate coverage files with pinned
+artifact actions in their `steps`. Both coverage implementations download those two
+artifacts from the current run, combine once, then either compare against the PR base
+(`diff`) or upload the combined file as the main baseline (`baseline`). Do not rerun tests
+or import PR results on push. A `diff-only` operation still requires a replacement on push.
+Keep privileged publishing in a separate trusted workflow, bound to the successful main
+run and exact SHA. Selection does not confer trust or change concurrency.
