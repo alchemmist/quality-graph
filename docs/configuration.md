@@ -62,9 +62,36 @@ flow-local additions such as an `after-required` gate. Neither changes the share
 See the [complete two-flow example](flows.md#one-dag-for-selective-review-and-full-verification)
 and [migration checklist](migration.md#replace-duplicate-pr-and-main-dags).
 
+## Choosing a GitHub PR publisher
+
+`provider.configuration.runtime.publication` controls **when the PR dashboard is refreshed**.
+It does not run checks, change push verification or admit a release candidate. Choose one mode:
+
+- `workflow-run` (default): watch individual PR runs. Choose this for frequent progress updates.
+- `scheduled`: reconcile open PRs every five minutes or on manual dispatch. Choose this to
+  limit scan frequency if waiting for the next tick is acceptable.
+- `hybrid` (v0.2.24+): also reconcile on PR workflow completion. Choose this for prompt final
+  results with a periodic fallback, without a dedicated watcher for every running PR.
+
+For example, add `publication: hybrid` beside `action` in the existing runtime mapping:
+
+```yaml
+provider:
+  name: github
+  configuration:
+    runtime:
+      action: alchemmist/quality-graph@QG_RELEASE_SHA
+      publication: hybrid
+```
+
+If `publisher-action` is set separately, update that pin too. Changing the Action alone cannot
+add triggers to a committed workflow. See [hybrid reconciliation](#hybrid-github-publication-opt-in)
+for queue behavior and [scheduled reconciliation](#scheduled-github-publication-opt-in) for
+manual recovery. For periodic **execution** instead, see [release trains](release-trains.md).
+
 ## GitHub command queue
 
-Both publishers serialize commands per pull request. GitHub Actions `queue: max` allows up to
+All publication modes serialize commands per pull request. GitHub Actions `queue: max` allows up to
 100 waiting jobs instead of replacing the previous pending command. Comments without `/qg` skip
 this job. The publisher still parses the complete comment and checks permissions. Regenerate
 and merge the publisher into the default branch to enable the queue. Updating only the action
@@ -195,7 +222,8 @@ unsafe paths, mutable runtime refs, and conflicting adapters.
 
 ## Event projections
 
-The GitHub provider recognizes `pull-request` and `push`. A node with no `events` field belongs to
+For legacy `nodes` and `execution`, GitHub recognizes `pull-request` and `push`.
+The [release-train trigger](release-trains.md) requires explicit flows. A node with no `events` field belongs to
 both event projections. Set `events: [pull-request]` for checks that inspect only changed code and
 must not run after merge.
 
