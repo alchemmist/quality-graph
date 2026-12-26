@@ -4,6 +4,7 @@ import pytest
 
 from qg_cli.project import Project
 from qg_github.compiler import EXECUTION_WORKFLOW
+from tests.test_flow_compiler import SOURCE
 
 RUNTIME = "alchemmist/quality-graph@" + "a" * 40
 
@@ -183,3 +184,48 @@ def test_project_does_not_write_when_default_provider_is_missing(
         Project.initialize(tmp_path, RUNTIME)
 
     assert not (tmp_path / "qg.yaml").exists()
+
+
+@pytest.mark.parametrize("flows", [False, True])
+@pytest.mark.parametrize("index", [0, 2, 3])
+def test_github_preflights_every_output(tmp_path: Path, *, flows: bool, index: int) -> None:
+    project = Project.initialize(tmp_path, RUNTIME)
+    if flows:
+        (tmp_path / "qg.yaml").write_text(SOURCE)
+        project = Project.open(tmp_path)
+    generated = project.generate()
+    first = tmp_path / generated.files[0].path
+    first.write_text(first.read_text() + "changed\n")
+    conflict = tmp_path / generated.files[index].path
+    conflict.write_text("{}" if index == 3 else "name: Handwritten\n")
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    with pytest.raises(FileExistsError, match="unmanaged"):
+        project.generate()
+    assert before == {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+
+
+def test_validate_checks_existing_ignore_block_without_writing(tmp_path: Path) -> None:
+    project = Project.initialize(tmp_path, RUNTIME)
+    project.generate()
+    ignore = tmp_path / ".prettierignore"
+    ignore.write_text(ignore.read_text().replace("quality-graph.yml", "old.yml"))
+    assert "stale generated block" in project.validate().problems[0]
+    ignore.write_text("# Quality Graph generated files (managed by qg)\n")
+    assert "Malformed" in project.validate().problems[0]
+    assert ignore.read_text() == "# Quality Graph generated files (managed by qg)\n"
+    ignore.unlink()
+    assert project.validate().current
+
+
+def test_generation_rejects_non_files_and_invalid_manifest_json(tmp_path: Path) -> None:
+    project = Project.initialize(tmp_path, RUNTIME)
+    manifest = tmp_path / project.generated_files()[-1]
+    manifest.mkdir(parents=True)
+    with pytest.raises(FileExistsError, match="regular file"):
+        project.generate()
+    manifest.rmdir()
+    manifest.write_text("manual notes")
+    with pytest.raises(FileExistsError, match="unmanaged"):
+        project.generate()
+    assert manifest.read_text() == "manual notes"
+    assert not (tmp_path / EXECUTION_WORKFLOW).exists()

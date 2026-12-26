@@ -810,3 +810,25 @@ def test_completed_attempt_superseded_during_artifact_collection_writes_nothing(
 
     assert not publish_workflow_run(port, event("completed")).published
     assert all(method == "GET" for method, _, _ in port.requests)
+
+
+@pytest.mark.parametrize("second", [{"id": 11}, {"id": 10, "run_attempt": 2}, None])
+def test_superseded_or_truncated_page_never_publishes(second: dict[str, int] | None) -> None:
+    port = MemoryGitHubPort()
+    port.enqueue("GET", "/pulls/42", {"head": {"sha": "a" * 40}, "base": {"sha": "d" * 40}})
+    port.enqueue("GET", RUNS_PATH, {"workflow_runs": [{"id": 20}] * 100})
+    runs: list[JsonValue] = []
+    if second:
+        runs.append({**second, "pull_requests": [{"number": 42}]})
+    port.enqueue("GET", RUNS_PATH[:-1] + "2", {"total_count": 101, "workflow_runs": runs})
+    assert not publish_workflow_run(port, event("completed")).published
+    assert len(port.requests) == 3
+
+
+def test_publication_stops_at_filtered_workflow_search_limit() -> None:
+    port = MemoryGitHubPort()
+    port.enqueue("GET", "/pulls/42", {"head": {"sha": "a" * 40}, "base": {"sha": "d" * 40}})
+    for page in range(1, 11):
+        port.enqueue("GET", RUNS_PATH[:-1] + str(page), {"workflow_runs": [{"id": 20}] * 100})
+    assert not publish_workflow_run(port, event("completed")).published
+    assert len(port.requests) == 11

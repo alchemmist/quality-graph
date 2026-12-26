@@ -521,3 +521,42 @@ def test_yaml_suppression_indentation(
     monkeypatch.setattr(suppressions, "changed_files", lambda *_: (change,))
     monkeypatch.setattr(suppressions, "base_source", lambda *_: previous)
     assert suppressions.main([]) == expected
+
+
+def test_real_git_patch_tracks_spaces_hunk_headers_and_non_utf8(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    def git(*args: str) -> str:
+        return (
+            anyio.run(
+                anyio.run_process,
+                [
+                    "git",
+                    "-c",
+                    "user.name=Tester",
+                    "-c",
+                    "user.email=test@example.org",
+                    "-c",
+                    "commit.gpgsign=false",
+                    *args,
+                ],
+            )
+            .stdout.decode()
+            .strip()
+        )
+
+    git("init", "-q")
+    git("commit", "--allow-empty", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    Path("with space.py").write_text("x = 1\n")
+    Path("plus.py").write_text("++ x\ny = 2\n")
+    Path("notes.txt").write_bytes(b"caf\xe9\n")
+    git("add", ".")
+    git("commit", "-qm", "changes")
+    assert {item.path: item.added_lines for item in diff.changed_files(base, (".py",))} == {
+        "plus.py": {1, 2},
+        "with space.py": {1},
+    }

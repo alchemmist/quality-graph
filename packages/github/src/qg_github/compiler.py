@@ -343,6 +343,12 @@ def _validate_step(step: Step) -> None:
         raise ValueError(message)
 
 
+def _managed_file(path: PurePosixPath, content: str) -> GeneratedFile:
+    if path == GRAPH_MANIFEST:
+        return GeneratedFile(path, content, json_marker=("_generated", GENERATED_NOTICE))
+    return GeneratedFile(path, content, overwrite_marker=GENERATED_HEADER)
+
+
 def compile_graph(graph: Graph) -> GeneratedProject:
     """Compile one graph through the public declaration seam."""
     configuration = _validate_github_graph(graph)
@@ -354,7 +360,7 @@ def compile_graph(graph: Graph) -> GeneratedProject:
     manifest["graphDigest"] = digest
     manifest["_generated"] = GENERATED_NOTICE
     files = (
-        GeneratedFile(
+        _managed_file(
             EXECUTION_WORKFLOW,
             _yaml_file(
                 _execution_workflow(
@@ -365,7 +371,7 @@ def compile_graph(graph: Graph) -> GeneratedProject:
                 )
             ),
         ),
-        GeneratedFile(
+        _managed_file(
             PUSH_WORKFLOW,
             _yaml_file(
                 _execution_workflow(
@@ -376,11 +382,11 @@ def compile_graph(graph: Graph) -> GeneratedProject:
                 )
             ),
         ),
-        GeneratedFile(
+        _managed_file(
             PUBLICATION_WORKFLOW,
             _publication_yaml(configuration),
         ),
-        GeneratedFile(GRAPH_MANIFEST, _canonical_json(manifest)),
+        _managed_file(GRAPH_MANIFEST, _canonical_json(manifest)),
     )
     return GeneratedProject(digest, files)
 
@@ -415,15 +421,15 @@ def _compile_flows(graph: Graph, configuration: _GitHubConfiguration) -> Generat
         else:
             workflow["on"] = {"pull_request": {"branches": [configuration.default_branch]}}
         path = EXECUTION_WORKFLOW if flow.trigger == "pull-request" else PUSH_WORKFLOW
-        files.append(GeneratedFile(path, _yaml_file(workflow, width=1_000)))
+        files.append(_managed_file(path, _yaml_file(workflow, width=1_000)))
     if any(flow.presentation == "github-pr" for flow in graph.flows):
         files.append(
-            GeneratedFile(
+            _managed_file(
                 PUBLICATION_WORKFLOW,
                 _publication_yaml(configuration),
             )
         )
-    files.append(GeneratedFile(GRAPH_MANIFEST, _canonical_json(manifest)))
+    files.append(_managed_file(GRAPH_MANIFEST, _canonical_json(manifest)))
     paths = {item.path for item in files}
     retired = tuple(
         path

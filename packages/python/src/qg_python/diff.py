@@ -55,7 +55,7 @@ def patch_for_base(base: str) -> str:
         detail = completed.stderr.decode(errors="replace").strip()
         message = f"git diff against {base} failed: {detail}"
         raise RuntimeError(message)
-    return completed.stdout.decode()
+    return completed.stdout.decode(errors="surrogateescape")
 
 
 def base_source(base: str, path: str) -> str | None:
@@ -76,13 +76,13 @@ def added_lines_by_path(patch: str) -> dict[str, frozenset[int]]:
     path: str | None = None
     line_number: int | None = None
     result: dict[str, set[int]] = {}
-    for line in patch.splitlines():
+    for line in patch.split("\n"):
         if line.startswith("diff --git "):
             path = None
             line_number = None
             continue
-        if line.startswith("+++ "):
-            path = _patch_path(line[4:])
+        if line_number is None and line.startswith("+++ "):
+            path = _patch_path(line[4:].partition("\t")[0])
             if path is not None:
                 result.setdefault(path, set())
             continue
@@ -104,7 +104,7 @@ def _patch_path(value: str) -> str | None:
     decoded = value
     if value.startswith('"'):
         literal = str(ast.literal_eval(value))
-        decoded = literal.encode("latin1").decode("utf-8")
+        decoded = literal.encode("latin1").decode("utf-8", errors="surrogateescape")
     return decoded[2:] if decoded.startswith("b/") else None
 
 
