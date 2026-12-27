@@ -299,6 +299,16 @@ def test_batch_matches_individual_git_pathspecs(
         individual = _evaluate(work, f"changed: ['{pattern}']", "pull_request", **environment)
         expected[key] = individual.strip().removeprefix("decision=")
     assert list(expected.values()) == ["true", "true", "true", "false", "true", "false"]
+    # The fixture changes both src/sub/code.py and new.py. Exercise all four
+    # combinations of matches against the retained and additional selectors.
+    for key, retained, added, outcome in (
+        ("old-only", "src/**", "fixtures/**", "true"),
+        ("new-only", "tests/**", "src/**", "true"),
+        ("mixed", "src/**", "new.py", "true"),
+        ("unrelated", "tests/**", "fixtures/**", "false"),
+    ):
+        nodes[key] = {"type": "decision", "condition": {"changed": [retained, added]}}
+        expected[key] = outcome
     jobs = yaml.safe_load(
         compile_graph(Graph.from_yaml(yaml.safe_dump(source, sort_keys=False))).files[0].content
     )["jobs"]
