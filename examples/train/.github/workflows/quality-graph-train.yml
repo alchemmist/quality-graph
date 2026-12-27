@@ -26,7 +26,7 @@ jobs:
       - name: Collect Verify result
         id: quality-result
         if: always()
-        uses: alchemmist/quality-graph@16acf2f73af9e1c89d61e20758efe26c7fd74c1e
+        uses: alchemmist/quality-graph@be876482dcac45c89411cf3ce9ae6d35794c7a8a
         with:
           operation: collect
           node-id: verify
@@ -34,7 +34,7 @@ jobs:
           adapter: exit-code
           report-path: ''
           command-outcome: ${{ steps.quality-command.outcome }}
-          graph-digest: 655316560edfc9b407b919fc41ddb717061835fc270cf46004396e18b84d539c
+          graph-digest: a3fd0b008babb56257d978cc37aa5a506543dc82324be0afaff0071c72bfe383
           approval-findings: 'false'
           approval-files: 'false'
           approval-node: 'false'
@@ -60,7 +60,7 @@ jobs:
       QG_OPERATION_ID: verify
       QG_NODE_ID: verify
       QG_NODE_TITLE: Verify
-      QG_GRAPH_DIGEST: 655316560edfc9b407b919fc41ddb717061835fc270cf46004396e18b84d539c
+      QG_GRAPH_DIGEST: a3fd0b008babb56257d978cc37aa5a506543dc82324be0afaff0071c72bfe383
       QG_HEAD_SHA: ${{ github.sha }}
       QG_BASE_SHA: ${{ needs.qg-admit.outputs.base }}
       QG_ARTIFACT: source-${{ github.run_id }}-${{ github.run_attempt }}
@@ -85,7 +85,7 @@ jobs:
       - name: Collect Accept result
         id: quality-result
         if: always()
-        uses: alchemmist/quality-graph@16acf2f73af9e1c89d61e20758efe26c7fd74c1e
+        uses: alchemmist/quality-graph@be876482dcac45c89411cf3ce9ae6d35794c7a8a
         with:
           operation: collect
           node-id: accept
@@ -93,7 +93,7 @@ jobs:
           adapter: exit-code
           report-path: ''
           command-outcome: ${{ steps.quality-command.outcome }}
-          graph-digest: 655316560edfc9b407b919fc41ddb717061835fc270cf46004396e18b84d539c
+          graph-digest: a3fd0b008babb56257d978cc37aa5a506543dc82324be0afaff0071c72bfe383
           approval-findings: 'false'
           approval-files: 'false'
           approval-node: 'false'
@@ -122,7 +122,7 @@ jobs:
       QG_OPERATION_ID: accept
       QG_NODE_ID: accept
       QG_NODE_TITLE: Accept
-      QG_GRAPH_DIGEST: 655316560edfc9b407b919fc41ddb717061835fc270cf46004396e18b84d539c
+      QG_GRAPH_DIGEST: a3fd0b008babb56257d978cc37aa5a506543dc82324be0afaff0071c72bfe383
       QG_HEAD_SHA: ${{ github.sha }}
       QG_BASE_SHA: ${{ needs.qg-admit.outputs.base }}
       QG_ARTIFACT: source-${{ github.run_id }}-${{ github.run_attempt }}
@@ -147,7 +147,7 @@ jobs:
       - name: Collect Package result
         id: quality-result
         if: always()
-        uses: alchemmist/quality-graph@16acf2f73af9e1c89d61e20758efe26c7fd74c1e
+        uses: alchemmist/quality-graph@be876482dcac45c89411cf3ce9ae6d35794c7a8a
         with:
           operation: collect
           node-id: package
@@ -155,7 +155,7 @@ jobs:
           adapter: exit-code
           report-path: ''
           command-outcome: ${{ job.status }}
-          graph-digest: 655316560edfc9b407b919fc41ddb717061835fc270cf46004396e18b84d539c
+          graph-digest: a3fd0b008babb56257d978cc37aa5a506543dc82324be0afaff0071c72bfe383
           approval-findings: 'false'
           approval-files: 'false'
           approval-node: 'false'
@@ -184,7 +184,7 @@ jobs:
       QG_OPERATION_ID: package
       QG_NODE_ID: package
       QG_NODE_TITLE: Package
-      QG_GRAPH_DIGEST: 655316560edfc9b407b919fc41ddb717061835fc270cf46004396e18b84d539c
+      QG_GRAPH_DIGEST: a3fd0b008babb56257d978cc37aa5a506543dc82324be0afaff0071c72bfe383
       QG_HEAD_SHA: ${{ github.sha }}
       QG_BASE_SHA: ${{ needs.qg-admit.outputs.base }}
       QG_ARTIFACT: source-${{ github.run_id }}-${{ github.run_attempt }}
@@ -228,7 +228,7 @@ jobs:
           $GITHUB_SHA\" >> \"$GITHUB_STEP_SUMMARY\"\n"
         env:
           FLOW: release
-          GRAPH: 655316560edfc9b407b919fc41ddb717061835fc270cf46004396e18b84d539c
+          GRAPH: a3fd0b008babb56257d978cc37aa5a506543dc82324be0afaff0071c72bfe383
           GH_TOKEN: ${{ github.token }}
           RESOLVER: ${{ vars.QG_RESOLVER }}
           LEASE_TOKEN: ${{ secrets.QG_LEASE_TOKEN }}
@@ -261,7 +261,7 @@ jobs:
           \ > candidate.json\n"
         env:
           FLOW: release
-          GRAPH: 655316560edfc9b407b919fc41ddb717061835fc270cf46004396e18b84d539c
+          GRAPH: a3fd0b008babb56257d978cc37aa5a506543dc82324be0afaff0071c72bfe383
           GH_TOKEN: ${{ github.token }}
           BASE: ${{ needs.qg-admit.outputs.base }}
           ARTIFACT: source-${{ github.run_id }}-${{ github.run_attempt }}
