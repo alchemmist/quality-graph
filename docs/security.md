@@ -87,9 +87,10 @@ joins (any) preserve that property. Blocked work still fails publication. Exclus
 selector replacements and changes to existing commands, profiles, edges or policy
 are not admitted by this rule. Regenerate the workflow and manifest as usual.
 
-For example, a green Actions run followed by a red **Quality Graph** check on the
-same SHA means execution succeeded but admission failed. Read the aggregate on
-that commit: `policy rejection: decision route condition.changed ...` calls for a
+If Actions is green but **Quality Graph** is red on the same SHA, read the aggregate
+diagnostic. The publisher may have admitted the results and found a blocking issue,
+such as a warning that fails the base policy. Admission can also fail:
+`policy rejection: decision route condition.changed ...` calls for a
 contract review, whereas `Missing result artifacts` calls for checking result uploads.
 Native success cannot substitute for verified artifacts.
 

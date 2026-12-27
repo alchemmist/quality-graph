@@ -83,7 +83,10 @@ def _describe_difference(
         strict=True,
     ):
         if left != right:
-            field = _first_field(JSON.object(left, "node"), JSON.object(right, "node"))
+            candidate_node = JSON.object(right, "node")
+            if candidate_node["id"] != node.id:
+                return f"node order changed: expected {node.id}, found {candidate_node['id']}"
+            field = _first_field(JSON.object(left, "node"), candidate_node)
             return f"node {node.id} {field} changed"
     field = _first_field(trusted, candidate)
     for node in base.nodes:
