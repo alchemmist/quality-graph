@@ -78,6 +78,21 @@ check is not additive. Neither editing generated YAML nor retrying the same run 
 approval. A `graphDigest` mismatch compares the expected declaration digest with the
 one reported by the execution; it is not a checksum failure in the downloaded ZIP.
 
+One routing edit is additive: keep every literal `condition.changed` selector and
+add positive repository-relative Git globs (use `**` only as a whole segment).
+For example, expand `['server/tests/**']` to `['server/tests/**', 'server/fixtures/**']`.
+Every edited decision must have no existing `.false` consumer, even through a join.
+A true edge can only gain paths, and both ordinary dependencies (all) and active
+joins (any) preserve that property. Blocked work still fails publication. Exclusions,
+selector replacements and changes to existing commands, profiles, edges or policy
+are not admitted by this rule. Regenerate the workflow and manifest as usual.
+
+For example, a green Actions run followed by a red **Quality Graph** check on the
+same SHA means execution succeeded but admission failed. Read the aggregate on
+that commit: `policy rejection: decision route condition.changed ...` calls for a
+contract review, whereas `Missing result artifacts` calls for checking result uploads.
+Native success cannot substitute for verified artifacts.
+
 Until single-PR topology promotion is supported, use two reviewed changes for a DAG
 replacement:
 

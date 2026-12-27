@@ -524,3 +524,72 @@ def test_previous_base_cannot_publish_a_plan_for_the_same_head() -> None:
     payload = {"action": "completed", "workflow_run": RUN | {"pull_requests": [old]}}
     assert not publish_workflow_run(port, payload).published
     assert all(method == "GET" for method, _, _ in port.requests)
+
+
+CHAIN = (
+    FLOW
+    + """
+      quick: {needs: [nested.true]}
+      nested: {type: decision, condition: {changed: ['src/**']}, needs: [route.true], join: active}
+      route: {type: decision, condition: {changed: ['src/**']}}
+"""
+)
+
+
+def _expanded(source: str) -> str:
+    return source.replace("'src/**'", "'src/**', 'fixtures/**'")
+
+
+@pytest.mark.parametrize("base", [ONE_SIDED, CHAIN], ids=["single", "chain"])
+@pytest.mark.parametrize("evidence", ["verified", "missing", "stale", "forged"])
+def test_expansion_requires_verified_head_results(base: str, evidence: str) -> None:
+    jobs = _jobs()
+    jobs["route"]["steps"] = _steps("true")
+    if base == CHAIN:
+        jobs["route"] = _planner("true", 1) | {"run_id": 10}
+    selected = {key: jobs[key] for key in ("quick", "route")}
+    head = _expanded(base)
+    port = _port(
+        selected,
+        () if evidence == "missing" else ("quick",),
+        source=base if evidence == "stale" else head,
+    )
+    set_response(port, f"/contents/qg.yaml?ref={BASE}", _file(base))
+    if evidence == "stale":
+        set_head(port, head)
+    if evidence == "forged":
+        set_response(port, HEAD_WORKFLOW, _file("modified"))
+    expected = ResultStatus.PASSED if evidence == "verified" else ResultStatus.FAILED
+    assert publish_workflow_run(port, event("completed")).status == expected, _body(port)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "reason"),
+    [
+        ("src/**", "src/unit/**", "removed src/**"),
+        ("fixtures/**", "fixtures/***", "unsupported glob"),
+        ("make quick", "make nothing", "quick step"),
+        ("default: {}", "default: {runner: ubuntu-22.04}", "profiles.default.runner"),
+        ("node: true", "node: false", "quick policy.approvals.node"),
+        ("route.true", "route.false", "quick ports.route"),
+    ],
+)
+def test_expansion_cannot_mask_other_edits(old: str, new: str, reason: str) -> None:
+    port = _inactive_port(_expanded(ONE_SIDED).replace(old, new))
+    assert publish_workflow_run(port, event("completed")).status == ResultStatus.FAILED
+    assert reason in _body(port)
+    assert "security.md#graph-evolution" in _body(port)
+
+
+def test_expansion_cannot_suppress_false_input_to_join() -> None:
+    port = _port(_jobs(), source=_expanded(SOURCE))
+    assert publish_workflow_run(port, event("completed")).status == ResultStatus.FAILED
+    assert "route condition.changed +fixtures/**: false-branch consumer quick" in _body(port)
+
+
+def test_exclusion_is_a_declaration_rejection_not_a_missing_result() -> None:
+    port = _inactive_port()
+    source = _expanded(ONE_SIDED).replace("fixtures/**", "!fixtures/**")
+    set_response(port, HEAD_DECLARATION, _file(source))
+    assert publish_workflow_run(port, event("completed")).status == ResultStatus.FAILED
+    assert "policy rejection: decision route condition.changed selector 2" in _body(port)

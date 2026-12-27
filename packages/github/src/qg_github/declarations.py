@@ -10,14 +10,15 @@ from urllib.parse import quote
 
 import yaml
 
+from qg_github.admission import contract_conflict
 from qg_github.artifacts import ArtifactError, DeclarationMismatchError, download_results
-from qg_github.compiler import EXECUTION_WORKFLOW, compile_graph, pr_contract
+from qg_github.compiler import EXECUTION_WORKFLOW, compile_graph
 from qg_github.decisions import path_plan
 from qg_github.fork_runs import UTC_SECOND
 from qg_github.github import GITHUB_PAGE_SIZE, GitHubError
 from qg_github.presentation import pr_presentation_graph
 from qg_github.routing import Routing, verify_routing
-from quality_graph_core.graph import Graph
+from quality_graph_core.graph import Graph, InvalidSelectorError
 from quality_graph_core.json_values import JSON
 
 if TYPE_CHECKING:
@@ -90,8 +91,11 @@ def _verified_head(
         head = _head_declaration(port, sha)
         compiled = compile_graph(head)
         projected = pr_presentation_graph(head)
-        if projected is not None and _preserves_required_checks(base, projected):
+        reason = contract_conflict(base, projected) if projected is not None else "missing PR graph"
+        if projected is not None and reason is None:
             return projected, compiled
+    except InvalidSelectorError as error:
+        reason = str(error)
     except (RuntimeError, ValueError, TypeError, yaml.YAMLError) as error:
         if isinstance(error, GitHubError) and error.throttled:
             raise
@@ -101,7 +105,8 @@ def _verified_head(
         raise ArtifactError(message) from error
     message = (
         "PR declaration changes existing required checks or governance; "
-        "update the trusted base declaration before accepting these results."
+        f"policy rejection: {reason}. Migration: "
+        "https://github.com/alchemmist/quality-graph/blob/main/docs/security.md#graph-evolution"
     )
     if mismatch is not None:
         message += f" Artifact diagnostic: {mismatch}"
@@ -122,15 +127,6 @@ def _verify_workflow(port: GitHubPort, sha: str, compiled: GeneratedProject) -> 
     ):
         message = "PR head workflow does not match the compiled PR declaration"
         raise ArtifactError(message)
-
-
-def _preserves_required_checks(base: Graph, head: Graph) -> bool:
-    """Allow additional nodes only when existing contracts remain identical."""
-    required = {node.id for node in base.nodes}
-    existing = tuple(node for node in head.nodes if node.id in required)
-    if any(set(node.needs) - required for node in existing):
-        return False
-    return pr_contract(replace(head, nodes=existing)) == pr_contract(base)
 
 
 def _head_declaration(port: GitHubPort, sha: str) -> Graph:

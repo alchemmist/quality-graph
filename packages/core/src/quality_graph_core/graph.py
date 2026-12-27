@@ -1159,7 +1159,11 @@ def _validate_profile_references(
     _visit_profiles(profiles)
 
 
-def _validate_condition(condition: Mapping[str, JsonValue]) -> None:
+class InvalidSelectorError(ValueError):
+    """An invalid path selector, without reflecting untrusted input into diagnostics."""
+
+
+def _validate_condition(node_id: str, condition: Mapping[str, JsonValue]) -> None:
     if len(condition) != 1 or not condition.keys() <= {"branch", "event", "changed"}:
         message = "decision condition must select exactly one of branch, event or changed"
         raise ValueError(message)
@@ -1185,14 +1189,18 @@ def _validate_condition(condition: Mapping[str, JsonValue]) -> None:
                 or not re.fullmatch(CHANGED_GLOB_PATTERN, pattern)
                 or pattern in seen
             ):
-                message = "decision changed requires unique, safe repository-relative globs"
-                raise ValueError(message)
+                message = (
+                    f"decision {node_id} condition.changed selector {len(seen) + 1}: "
+                    "decision changed requires unique, safe repository-relative globs; "
+                    "exclusions are not supported"
+                )
+                raise InvalidSelectorError(message)
             seen.add(pattern)
 
 
 def _validate_routing(node: Node) -> None:
     if node.condition is not None:
-        _validate_condition(node.condition)
+        _validate_condition(node.id, node.condition)
     if node.ports.keys() - set(node.needs) or not all(
         isinstance(value, bool) for value in node.ports.values()
     ):
