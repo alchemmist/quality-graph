@@ -6,7 +6,7 @@ The CLI discovers providers through the `qg.providers` entry-point group. Provid
 additionally expose a read-only deployment preflight through the `qg.doctors` group.
 Install it together
 with the GitHub provider using
-`uv tool install quality-graph-cli==0.1.8 --with quality-graph-github==0.1.8`.
+`uv tool install quality-graph-cli==0.2.26 --with quality-graph-github==0.2.26`.
 
 Initialize a repository with its default branch, generate the provider-owned files, list
 those paths for repository tooling, and preflight a provider deployment read-only:
@@ -14,7 +14,7 @@ those paths for repository tooling, and preflight a provider deployment read-onl
 ```bash
 qg init \
   --default-branch main \
-  --runtime-action alchemmist/quality-graph@<release-commit-sha>
+  --runtime-action alchemmist/quality-graph@be876482dcac45c89411cf3ce9ae6d35794c7a8a
 qg generate
 qg generated-files
 qg validate

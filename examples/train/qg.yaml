@@ -4,7 +4,7 @@ provider:
   name: github
   configuration:
     runtime:
-      action: alchemmist/quality-graph@16acf2f73af9e1c89d61e20758efe26c7fd74c1e
+      action: alchemmist/quality-graph@be876482dcac45c89411cf3ce9ae6d35794c7a8a
     release-train:
       repository: acme/demo
       schedule: '7,22,37,52 * * * *'
