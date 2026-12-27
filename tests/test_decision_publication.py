@@ -631,10 +631,13 @@ def test_contract_conflict_identifies_non_additive_edit(
 
 
 def test_reordering_existing_nodes_reports_order_not_a_field_change() -> None:
-    reordered = FLOW + """
+    reordered = (
+        FLOW
+        + """
       route: {type: decision, condition: {changed: ['src/**']}}
       quick: {needs: [route.true]}
 """
+    )
     port = _inactive_port(reordered)
     assert publish_workflow_run(port, event("completed")).status == ResultStatus.FAILED
     assert "node order changed: expected quick, found route" in _body(port)
