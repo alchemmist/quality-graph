@@ -593,3 +593,38 @@ def test_exclusion_is_a_declaration_rejection_not_a_missing_result() -> None:
     set_response(port, HEAD_DECLARATION, _file(source))
     assert publish_workflow_run(port, event("completed")).status == ResultStatus.FAILED
     assert "policy rejection: decision route condition.changed selector 2" in _body(port)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "reason"),
+    [
+        (
+            ONE_SIDED,
+            ONE_SIDED.replace("changed: ['src/**']", "branch: dev"),
+            "only changed-path additions",
+        ),
+        (
+            _expanded(ONE_SIDED),
+            ONE_SIDED.replace("'src/**'", "'fixtures/**', 'src/**'"),
+            "reordered",
+        ),
+        (
+            ONE_SIDED,
+            ONE_SIDED.replace("      quick: {needs: [route.true]}\n", ""),
+            "node quick removed",
+        ),
+        (
+            ONE_SIDED,
+            "administration: {roles: [admin, maintain, write]}\n" + ONE_SIDED,
+            "administration changed",
+        ),
+    ],
+    ids=["predicate", "reorder", "removed", "governance"],
+)
+def test_contract_conflict_identifies_non_additive_edit(
+    before: str, after: str, reason: str
+) -> None:
+    port = _inactive_port(after)
+    set_response(port, f"/contents/qg.yaml?ref={BASE}", _file(before))
+    assert publish_workflow_run(port, event("completed")).status == ResultStatus.FAILED
+    assert reason in _body(port)

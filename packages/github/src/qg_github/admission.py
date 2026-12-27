@@ -20,11 +20,10 @@ def _selectors(node: Node) -> set[str]:
 
 
 def _expansion_conflict(base: Graph, old: Node, new: Node) -> str | None:
+    """Git unions positive globs: only false outputs can disappear, even across joins."""
     before, after = _selectors(old), _selectors(new)
     if not before or not after:
         return f"decision {old.id} condition: only changed-path additions are allowed"
-    # Graph validation excludes pathspec magic and exclusions. Git matches the
-    # union of these :(top,glob) selectors, so only false -> true is possible.
     field = f"decision {old.id} condition.changed"
     if removed := before - after:
         return f"{field}: removed {min(removed)}; preserve every existing selector"
@@ -34,9 +33,6 @@ def _expansion_conflict(base: Graph, old: Node, new: Node) -> str | None:
     for pattern in sorted(after):
         if any("**" in part and part != "**" for part in pattern.split("/")):
             return f"{field}: unsupported glob {pattern}"
-    # Only this predicate's false output can disappear. All other predicates
-    # are fixed or independently checked here. Both all(needs) and active
-    # any(needs) propagate increasing activity; blocked work fails publication.
     for node in base.nodes:
         if node.ports.get(old.id) is False:
             return f"{delta}: false-branch consumer {node.id} could be skipped"
