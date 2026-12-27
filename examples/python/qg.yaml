@@ -5,8 +5,8 @@ provider:
   configuration:
     default-branch: main
     runtime:
-      action: alchemmist/quality-graph@16acf2f73af9e1c89d61e20758efe26c7fd74c1e
-      publisher-action: alchemmist/quality-graph@16acf2f73af9e1c89d61e20758efe26c7fd74c1e
+      action: alchemmist/quality-graph@be876482dcac45c89411cf3ce9ae6d35794c7a8a
+      publisher-action: alchemmist/quality-graph@be876482dcac45c89411cf3ce9ae6d35794c7a8a
 execution:
   pull-request:
     dependencies: graph

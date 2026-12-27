@@ -57,7 +57,7 @@
       "trigger": "pull-request"
     }
   },
-  "graphDigest": "655316560edfc9b407b919fc41ddb717061835fc270cf46004396e18b84d539c",
+  "graphDigest": "a3fd0b008babb56257d978cc37aa5a506543dc82324be0afaff0071c72bfe383",
   "graphVersion": 0,
   "labels": {
     "enabled": false
@@ -174,6 +174,6 @@
   },
   "resultSchemaVersion": 0,
   "runtime": {
-    "action": "alchemmist/quality-graph@16acf2f73af9e1c89d61e20758efe26c7fd74c1e"
+    "action": "alchemmist/quality-graph@be876482dcac45c89411cf3ce9ae6d35794c7a8a"
   }
 }

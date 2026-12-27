@@ -57,10 +57,10 @@ nodes:
 events unless `events` narrows them to `pull-request` or `push`.
 
 ```bash
-uv tool install quality-graph-cli==0.1.8 --with quality-graph-github==0.1.8
+uv tool install quality-graph-cli==0.2.26 --with quality-graph-github==0.2.26
 qg init \
   --default-branch main \
-  --runtime-action alchemmist/quality-graph@<release-commit-sha>
+  --runtime-action alchemmist/quality-graph@be876482dcac45c89411cf3ce9ae6d35794c7a8a
 qg generate
 qg generated-files
 qg validate
