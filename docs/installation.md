@@ -86,3 +86,19 @@ Continue with the [quickstart](quickstart.md), or follow the staged
 
 For version-specific upgrade instructions and breaking changes, see the
 [GitHub release notes](https://github.com/alchemmist/quality-graph/releases).
+
+## Renovate updates
+
+To group the Quality Graph Python packages in one pull request, add this preset to
+`extends` in your repository's `renovate.json`:
+
+```json
+{
+  "extends": ["github>alchemmist/quality-graph:renovate-quality-graph"]
+}
+```
+
+The preset adds project and release links to the PR. It only covers PyPI packages.
+Before merging, update the runtime and publisher pins in `qg.yaml` to the matching
+release commit and run `uv run qg generate`. Commit the regenerated workflows with
+the updated lockfile rather than editing the generated `uses` entries directly.

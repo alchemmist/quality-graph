@@ -1,0 +1,11 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "packageRules": [
+    {
+      "matchDatasources": ["pypi"],
+      "matchPackageNames": ["quality-graph-cli", "quality-graph-core", "quality-graph-github", "quality-graph-gitlab", "quality-graph-python"],
+      "groupName": "Quality Graph",
+      "prBodyNotes": ["[Quality Graph](https://quality-graph.xyz/) · [Source](https://github.com/alchemmist/quality-graph) · [Release notes](https://github.com/alchemmist/quality-graph/releases)"]
+    }
+  ]
+}
