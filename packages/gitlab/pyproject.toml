@@ -18,6 +18,8 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://quality-graph.xyz/"
+Source = "https://github.com/alchemmist/quality-graph"
+Changelog = "https://github.com/alchemmist/quality-graph/releases"
 Documentation = "https://quality-graph.xyz/"
 
 [project.entry-points."qg.providers"]
