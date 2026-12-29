@@ -1,3 +1,9 @@
+# Repository knowledge
+
+Start at [docs/README.md](docs/README.md). Follow only the narrowest relevant route. Check constraints and decisions, then verify important behavior against source, tests and configuration.
+
+Maintain the wiki as part of implementation, without a separate request. Correct errors, capture durable discoveries on canonical pages first and preserve useful history and links. Before committing or finishing, review the whole change against the [maintenance checklist](docs/internal/maintenance.md). Update affected knowledge, indexes and cross-links in the same logical change. A task leaving relevant documentation inaccurate or materially incomplete is unfinished. Skip edits with no durable impact.
+
 # Pull request protocol
 
 1. Open each PR as a draft. Mark it ready for review only after all CI checks pass.
