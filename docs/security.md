@@ -2,9 +2,9 @@
 
 Quality Graph separates execution from publication.
 
-The `pull_request` workflow executes repository code with read-only permissions, no secrets,
-and checkout credentials disabled. Forks and same-repository branches follow the same rule in
-this pre-release.
+Keep `pull_request` execution read-only and secret-free for both forks and same-repository
+branches. Explicitly set `persist-credentials: "false"` on checkout steps: the compiler
+passes through setup inputs rather than disabling checkout credentials for you.
 
 By default the publisher runs trusted code from the default branch through `workflow_run`. It never
 checks out pull-request code. Downloaded artifacts are treated as untrusted data and checked
@@ -49,7 +49,7 @@ check, written last, is the checkpoint for the next tick.
 
 Default event-publisher permissions are job-specific:
 
-- execution: `contents: read` or less;
+- execution: read-only; the pending node approval gate defaults `pull-requests` to `read` unless specified;
 - publication: `actions: read`, `checks: write`, `issues: write`, `contents: read`, `pull-requests: write`;
 - commands: `contents: read`, `pull-requests: write`, `issues: write` for command feedback and the ledger, and `actions: write` for authorized reruns.
 

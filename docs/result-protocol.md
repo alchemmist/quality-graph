@@ -1,7 +1,10 @@
 # Result protocol
 
-Every completed node publishes one deterministic Quality Graph Result. The provisional JSON
-Schema is [`schemas/result-v0.schema.json`](https://github.com/alchemmist/quality-graph/blob/main/schemas/result-v0.schema.json).
+A collected Result is distinct from its [producer input](adapters.md#producer-data-contract).
+The provenance type determines the artifact schema:
+
+- [GitHub v0](https://github.com/alchemmist/quality-graph/blob/main/schemas/result-v0.schema.json): repository, revision, run and attempt, with PR context where applicable.
+- [GitLab v1](https://github.com/alchemmist/quality-graph/blob/main/schemas/result-v1.schema.json): server, project, revision, pipeline and exact job, with [MR evidence checks](gitlab-evidence.md).
 
 Required result data includes:
 
@@ -9,7 +12,7 @@ Required result data includes:
 - producer-owned Markdown `summary` body and ordered string metrics;
 - stable findings and safe repository-relative source annotations;
 - structured diagnostics, semantic approval controls, and notes;
-- repository, pull request, head SHA, run, attempt, and graph-digest provenance.
+- provider-specific provenance including the graph digest.
 
 `failureKind` distinguishes quality, command, adapter, protocol, cancellation, and
 infrastructure failures. Finding, file and whole-node approvals affect only quality failures. Adapter and command
@@ -41,4 +44,4 @@ any controls supplied by a native report with finding-, file-, and node-level co
 the compiled graph policy. Their checkbox markers and canonical apply and reverse `/qg` commands
 are rendered centrally; producer Markdown is never an authorization source.
 
-Producer report v0 is a separate data-only collection input described in [Result adapters](adapters.md#producer-data-contract). It omits framework identity and controls; it does not change the published Result v0 artifact or its provenance validation.
+Producer report v0 is a separate data-only collection input described in [Result adapters](adapters.md#producer-data-contract). It omits framework identity and controls; it does not change the provider-specific Result artifact or its provenance validation.

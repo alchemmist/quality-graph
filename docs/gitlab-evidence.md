@@ -12,9 +12,9 @@ Playwright HTML report with hundreds of entry files. The publisher downloads the
 artifact bundle of the current resolved job, never the latest artifact by reference.
 Admission then:
 
-- scans every entry name in the archive central directory before reading any content;
+- checks names while iterating entries, reading matching results in the same pass;
 - rejects absolute paths, `..` traversal, backslash names and symlink entries;
-- reads only the declared result entries, never report content.
+- reads only the declared result entries, never report content; identical duplicate results are accepted, conflicting bytes are rejected.
 
 The admitted result must match the current job exactly: server URL, execution project,
 target project and merge request, head SHA, pipeline, exact job ID, graph digest, flow and
@@ -48,10 +48,9 @@ complete artifact archive within the response bound.
 
 ## Failure behavior
 
-Evidence failures fail closed. A node whose evidence cannot be admitted reports the
-failure state in the managed summary, never a skip: a missing artifact, an oversized
-bundle, or any transport or protocol failure is a failure. The publisher's own
-admission job must succeed before any summary is published.
+Evidence failures fail closed. Missing or oversized artifacts cannot authorize success.
+A managed summary can still report pending or failed admission, including a node with
+no result. Check the aggregate state, not just the presence of the summary.
 
 ## Local validation
 

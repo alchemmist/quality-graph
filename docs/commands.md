@@ -11,11 +11,12 @@ Commands are complete pull-request comments:
 /qg remove-ignore-file <path>[,<path>...]
 ```
 
-State-changing commands require a configured collaborator role. Targets must exist in the
-newest valid result artifacts and be approvable under the base graph policy.
+State-changing commands require a configured collaborator role. The base graph policy must allow the target.
+Finding and file targets require current evidence; whole-node approvals can also target pending jobs.
 
-An accepted command creates a transparent immutable authorization record and reruns failed
-jobs. Reactions show acknowledgement, success, invalid input, or forbidden authorization.
+An accepted command creates a transparent immutable authorization record and normally reruns
+failed jobs. Removing approval for a skipped node can require a full rerun; recovery can
+be deferred until the current run completes. Reactions show acknowledgement, success, invalid input, or forbidden authorization.
 
 Approvals suppress matching quality findings without deleting them. They remain visible,
 support exact inverse commands, survive reruns and line movement, and disappear from effective
@@ -26,7 +27,8 @@ including when it reports approvable quality findings. A skipped node does not b
 aggregate `Quality Graph` check. Command, adapter, protocol, infrastructure and cancellation
 failures stay failed: whole-node approval applies only to quality failures and passing
 executions. `/qg remove-ignore <node>` restores normal evaluation.
-This changes the published result, not the native job: require the [aggregate check](required-checks.md),
+For a pending node the generated approval gate runs after setup and can prevent the command
+from executing. For completed work an approval does not rewrite native job history. Require the [aggregate check](required-checks.md),
 not individual jobs, for merge protection. Missing evidence, cancellation and framework errors still block
 blocking nodes.
 
