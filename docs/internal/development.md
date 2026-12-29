@@ -1,10 +1,11 @@
 # Changing Quality Graph
 
-Use Python 3.12+ and uv from the repository root. `make install` syncs the locked [workspace](../../pyproject.toml) including providers; examples are excluded. After sync use `.venv/bin/pytest -q tests/test_graph.py` for one suite. Test an installed wheel separately for discovery changes (`make package`).
+Use Python 3.12+ and uv from the repository root. `make install` syncs the locked [workspace](../../pyproject.toml) including providers; examples are excluded. After sync use `uv run --locked --all-packages pytest -q tests/test_graph.py` for one suite. Test an installed wheel separately for discovery changes (`make package`).
 
 ## Choose validation by boundary
 
 - `make t-fast`: non-integration pytest. `make t-medium`: integration selection and Docker lane. [check_report](../../scripts/check_report.py) translates test output into producer reports; inspect phase diagnostics as well as assertion failures. [Integration conventions](../testing.md) cover the [GitHub](../../tests/integration/fake_github.py) and [GitLab](../../tests/integration/fake_gitlab.py) fakes. A passing fake does not qualify a live version; use [lab guidance](../gitlab-testing.md) for controlled trials.
+- For in-process integration only, leave `QG_FAKE_GITHUB_URL` and `QG_FAKE_GITLAB_URL` unset and run `uv run --locked --all-packages pytest -q -m integration`. [Fixture selection](../../tests/integration/conftest.py) uses these overrides for external fakes. This does not test Docker isolation.
 - `make fmt-check` includes schema, graph and example freshness, not just formatting. `make fmt` rewrites generated files. Use `make lint` and `make type` for static checks. [Makefile](../../Makefile) defines the wider `make check` including coverage, mutation, audit, packaging and site smoke. It needs more than an offline Python environment. [qg.yaml](../../qg.yaml) defines actual CI placement and dependencies.
 
 ## Graph and generation
