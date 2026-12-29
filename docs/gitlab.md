@@ -18,7 +18,7 @@ does not depend on the GitHub provider, GitHub Actions or GitHub credentials.
   the MR notes read, and the publisher could not enforce `no_one_allowed`.
   Upgrade rather than exposing a write token to consumer jobs.
 
-See the [local GitLab results](plans/136-live-results.md) for tested scenarios
+See the [local GitLab results](https://github.com/alchemmist/quality-graph/blob/main/docs/plans/136-live-results.md) for tested scenarios
 and limitations.
 
 ## Install and initialize

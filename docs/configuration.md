@@ -183,8 +183,8 @@ GitHub checks attach to a head SHA, not a head/base pair.
 
 ## Default branch
 
-`provider.configuration.default-branch` selects the branch used by both generated `pull_request`
-and `push` event filters. Values follow Git branch-name constraints and may contain path segments,
+`provider.configuration.default-branch` selects the `pull_request` base and the legacy `push`
+branch. Explicit push flows use their own `branches` list instead. Values follow Git branch-name constraints and may contain path segments,
 for example `main`, `trunk`, or `release/stable`.
 
 `qg init --default-branch <name>` writes the value explicitly without querying GitHub. Existing

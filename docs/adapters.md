@@ -32,7 +32,7 @@ results:
   native: reports/result.json
 ```
 
-Identity and provenance must match the declared node and current workflow attempt.
+Identity and provenance must match the declared node and current execution (GitHub run and attempt or GitLab pipeline and job).
 
 Native producers own domain data: custom `summary` Markdown, metrics, findings, annotations,
 diagnostics, and notes. They must not construct the complete Job Summary, stable finding labels, or
@@ -112,7 +112,7 @@ locations and inconsistent outcomes fail validation. A passing report cannot hid
 Producers must omit `nodeId`, `title`, `provenance`, `controls` and `schemaVersion`. Collection
 supplies identity and provenance from its execution context, derives controls from graph policy,
 and validates the resulting artifact. Supplying these fields in a producer report is an error.
-Complete native Result v0 input remains supported with its existing exact provenance checks.
+Complete native [Results](result-protocol.md) require exact provider-specific provenance.
 
 Quality Graph builds the headings, metric tables, finding groups, diagnostic code blocks, source
 locations, bounds and administrator controls. Producers supply values and messages, not table

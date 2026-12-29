@@ -289,20 +289,21 @@ For deployment from a pinned, periodically admitted snapshot, use [release train
 The trusted publisher normally validates artifacts against the base-branch declaration. When
 only the declaration digest changes, a publisher containing this migration support can also read
 the immutable PR-head declaration and compare its effective PR contract with the base. Acceptance
-requires identical node identities, commands, adapters, dependencies, effective profiles, labels,
+preserves existing nodes in relative order, including their commands, adapters, dependencies, effective profiles, labels,
 administrator roles, provider settings, runtime repository and artifact-upload repository. Pin revisions and unrelated flows
 may change. Results must then match the actual head declaration digest and flow/operation IDs;
 the publisher never rewrites results to claim the base digest.
 
-Changes to PR checks or governance do not qualify and still fail closed. Activate the updated
+New checks and certain additive changed-path selectors are allowed; see
+[graph evolution](security.md#graph-evolution) for the limits. Other changes to existing
+checks or governance fail closed. Activate the updated
 publisher on the default branch before migrating a repository that runs an older publisher.
 Updating only `publisher-action` and its generated workflow is compatible with existing result
 digests, so this activation can be reviewed and merged before the configuration migration.
 
-## Fixed shards (unreleased)
+<a id="fixed-shards-unreleased"></a>
 
-The `items` shorthand is available on `main`, not in vQG_RELEASE_VERSION. With the
-documented release, use explicit operations and placements as shown above.
+## Fixed shards
 
 Declare a literal `items` list on an operation to share its contract. Choose placements
 explicitly so each flow can select and depend on individual shards:
