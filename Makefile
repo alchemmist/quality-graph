@@ -34,12 +34,15 @@ gitlab-pilot-wheels:
 	python-time-bombs python-no-comments coverage-diff flaky-python \
 	mutation mutation-diff audit package check clean fmt-staged \
 	precommit-install precommit-uninstall examples-generate examples-check \
-	release-setup site-build release-patch release-minor release-major
+	release-setup wiki-check site-build release-patch release-minor release-major
 
 install:
 	uv sync --locked --all-groups --all-packages
 
-site-build:
+wiki-check:
+	$(PYTHON) scripts/check_wiki.py
+
+site-build: wiki-check
 	uv run --locked --all-packages mkdocs build --strict
 	bash scripts/docs-release-smoke.sh
 
