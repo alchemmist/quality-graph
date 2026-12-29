@@ -15,7 +15,7 @@ Required result data includes:
 - provider-specific provenance including the graph digest.
 
 `failureKind` distinguishes quality, command, adapter, protocol, cancellation, and
-infrastructure failures. Finding, file and whole-node approvals affect only quality failures. Adapter and command
+infrastructure failures. Of the failure kinds, only quality is approvable. Whole-node approval can also mark passing work skipped. Adapter and command
 failures cannot be hidden through any approval.
 
 Finding IDs must represent semantic identity rather than line position. SARIF uses partial
@@ -39,7 +39,7 @@ explanatory Markdown, custom tables, metrics context, and domain-specific notes.
 provider owns the result anchor, status and title, standard metrics, findings with stable IDs and
 source locations, diagnostics, notes, size bounds, and administrator controls.
 
-Controls in collected artifacts are framework-owned derived state. The execution runtime replaces
+Controls in collected artifacts are framework-owned derived state. GitHub PR collection replaces
 any controls supplied by a native report with finding-, file-, and node-level controls allowed by
 the compiled graph policy. Their checkbox markers and canonical apply and reverse `/qg` commands
 are rendered centrally; producer Markdown is never an authorization source.

@@ -8,8 +8,8 @@ passes through setup inputs rather than disabling checkout credentials for you.
 
 By default the publisher runs trusted code from the default branch through `workflow_run`. It never
 checks out pull-request code. Downloaded artifacts are treated as untrusted data and checked
-for metadata digest, archive size, file count, ZIP traversal, symlinks, node identity, pull
-request, head SHA, run, attempt, and graph digest before JSON parsing.
+for metadata digest, archive size, file count, ZIP traversal and symlinks before JSON parsing.
+The parsed result is then checked for node identity, pull request, head SHA, run, attempt and graph digest.
 
 For reruns, result admission uses the last execution of each declared job at or before the
 publication attempt, resolved through GitHub attempt-specific job history. Retained artifacts
@@ -71,8 +71,8 @@ Credential-bearing execution requires a separate threat-model design.
 
 ## Graph evolution
 
-A passing native job proves that a command ran, not that the PR preserved the required
-checks. The publisher can admit additional checks when the existing PR contracts and
+A passing native job alone proves neither command execution (a pending approval can
+avoid it) nor preservation of required checks. The publisher can admit additional checks when the existing PR contracts and
 base governance are unchanged. Renaming, removing, or rewiring an existing required
 check is not additive. Neither editing generated YAML nor retrying the same run grants
 approval. A `graphDigest` mismatch compares the expected declaration digest with the

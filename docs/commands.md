@@ -12,7 +12,9 @@ Commands are complete pull-request comments:
 ```
 
 State-changing commands require a configured collaborator role. The base graph policy must allow the target.
-Finding and file targets require current evidence; whole-node approvals can also target pending jobs.
+Finding and file targets require current evidence; whole-node approvals can also target eligible base nodes
+without an admitted result during an active run. Submit pending approvals separately from
+result-level targets. Adding a pending approval normally leaves active work running.
 
 An accepted command creates a transparent immutable authorization record and normally reruns
 failed jobs. Removing approval for a skipped node can require a full rerun; recovery can
