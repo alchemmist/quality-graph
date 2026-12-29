@@ -36,7 +36,7 @@ Identity and provenance must match the declared node and current execution (GitH
 
 Native producers own domain data: custom `summary` Markdown, metrics, findings, annotations,
 diagnostics, and notes. They must not construct the complete Job Summary, stable finding labels, or
-`/qg` commands. Quality Graph replaces report-supplied controls with semantic controls derived from
+`/qg` commands. GitHub PR collection replaces report-supplied controls with semantic controls derived from
 the findings and compiled node approval policy, then composes the provider presentation.
 
 ## SARIF
@@ -79,7 +79,7 @@ underlying command outcome.
 The data-only contract requires v0.2.0 or later. For a custom check, use `results.native` with **producer report v0**. The input schema is
 [`producer-v0.schema.json`](https://github.com/alchemmist/quality-graph/blob/vQG_RELEASE_VERSION/schemas/producer-v0.schema.json),
 also available through `qg result schema --producer`. This is a data-only input to collection;
-the published artifact remains Result v0.
+the published artifact is GitHub Result v0 or GitLab Result v1.
 
 <!-- docs-smoke: producer -->
 
@@ -110,8 +110,8 @@ unique within the report. Unknown fields, unsupported versions, nonterminal stat
 locations and inconsistent outcomes fail validation. A passing report cannot hide a failed command.
 
 Producers must omit `nodeId`, `title`, `provenance`, `controls` and `schemaVersion`. Collection
-supplies identity and provenance from its execution context, derives controls from graph policy,
-and validates the resulting artifact. Supplying these fields in a producer report is an error.
+supplies identity and provenance from execution context and validates the artifact.
+GitHub PR collection derives controls from policy; GitLab evaluates MR approval targets during publication. Supplying these fields in a producer report is an error.
 Complete native [Results](result-protocol.md) require exact provider-specific provenance.
 
 Quality Graph builds the headings, metric tables, finding groups, diagnostic code blocks, source
@@ -146,9 +146,8 @@ change the count. Complete reports preserve their existing wire representation.
 
 ### Migrating Python source gates
 
-The gate option is not in PyPI releases through 0.2.2. Use the source pin in the
-[Python package installation instructions](https://github.com/alchemmist/quality-graph/tree/main/packages/python),
-or install a later release that explicitly includes `--output`. Upgrade both collector and trusted
+The gate option is not in PyPI releases through 0.2.2. See the
+[Python package installation instructions](https://github.com/alchemmist/quality-graph/tree/main/packages/python) for a release with `--output`. Upgrade both collector and trusted
 publisher to at least v0.2.1 for `omittedFindings` support.
 
 When replacing an annotated repository-local gate, use `native` rather than exit-code collection:

@@ -112,8 +112,8 @@ the site without waiting for the quality graph; Documentation remains a graph ch
 
 The PR publisher trusts the base branch declaration. Additional checks can be admitted
 when every existing check, dependency and governance setting is unchanged. New checks
-are included in the dashboard and must supply valid results. Changes to existing contracts
-are rejected. Repositories using an older publisher must first deploy this additive migration
+are included in the dashboard and must supply valid results. For the narrow exception allowing additive route changes,
+see [graph evolution](security.md#graph-evolution). Repositories using an older publisher must first deploy this additive migration
 support through their trusted base workflow; changing only a PR runtime pin cannot update it.
 
 ## Check reports
@@ -137,8 +137,7 @@ are rendered first so long test output cannot push Docker setup/cleanup causes o
 
 Other repository command gates use `scripts/check_report.py --output reports/check.json -- command`
 to preserve bounded command diagnostics in the same data contract. This supplies useful failure
-output, but does not pretend generic logs are source findings. Structured Python gate findings
-remain the separate work tracked in issue #40; standard SARIF output can be selected for analyzers
+output, but does not pretend generic logs are source findings. For structured Python gate findings use [native output](adapters.md#migrating-python-source-gates); standard SARIF output can be selected for analyzers
 that support it. Release step sequences retain their existing reporting configuration.
 
 The end-to-end reporting tests launch real pytest subprocesses and a deterministic stand-in for
