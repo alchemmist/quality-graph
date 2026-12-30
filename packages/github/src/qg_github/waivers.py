@@ -14,6 +14,9 @@ if TYPE_CHECKING:
     from quality_graph_core.result import JsonValue
 
 
+GITHUB_AUTH_EXPRESSION = "${{ github.token }}"
+
+
 def _script(*parts: str) -> str:
     return "".join(
         files("qg_github").joinpath(f"{part}.py.in").read_text(encoding="utf-8")
@@ -40,7 +43,7 @@ def _supervise(job: dict[str, JsonValue], issue: str) -> None:
     permissions.update(issues="read", actions="read")
     env = JSON.object(command.setdefault("env", {}), "command environment")
     env.update(
-        {"WAIVER_ISSUE": issue, "GH_TOKEN": "${{ github.token }}", "QG_SCRIPT": command["run"]}
+        {"WAIVER_ISSUE": issue, "GH_TOKEN": GITHUB_AUTH_EXPRESSION, "QG_SCRIPT": command["run"]}
     )
     command.update(
         {"name": "Run waivable test", "shell": "python", "run": _script("authorize", "supervise")}
@@ -105,7 +108,7 @@ def configure_waivers(
         if node in tests:
             _supervise(job, issue)
     env: dict[str, JsonValue] = {
-        "GH_TOKEN": "${{ github.token }}",
+        "GH_TOKEN": GITHUB_AUTH_EXPRESSION,
         "WAIVER_ISSUE": issue,
         "WAIVER_NODES": json.dumps({node: names[node] for node in tests}),
     }

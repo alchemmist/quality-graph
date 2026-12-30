@@ -6,7 +6,7 @@ import re
 from importlib.resources import files
 from typing import TYPE_CHECKING
 
-from qg_github.waivers import configure_waivers
+from qg_github.waivers import GITHUB_AUTH_EXPRESSION, configure_waivers
 from quality_graph_core.graph import DependencyPolicy
 from quality_graph_core.json_values import JSON
 
@@ -16,7 +16,6 @@ if TYPE_CHECKING:
 
 
 MIN_INTERVAL = 5
-GITHUB_AUTH_EXPRESSION = "${{ github.token }}"
 LEASE_AUTH_EXPRESSION = "${{ secrets.QG_LEASE_TOKEN }}"
 
 
