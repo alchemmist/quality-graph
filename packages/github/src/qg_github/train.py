@@ -6,11 +6,12 @@ import re
 from importlib.resources import files
 from typing import TYPE_CHECKING
 
+from qg_github.waivers import configure_waivers
 from quality_graph_core.graph import DependencyPolicy
 from quality_graph_core.json_values import JSON
 
 if TYPE_CHECKING:
-    from quality_graph_core.graph import Flow
+    from quality_graph_core.graph import Flow, Graph
     from quality_graph_core.result import JsonValue
 
 
@@ -38,7 +39,13 @@ def _events(config: dict[str, JsonValue]) -> dict[str, JsonValue]:
         events["schedule"] = [{"cron": _schedule(config["schedule"])}]
     if JSON.boolean(config.get("workflow-dispatch", False), "workflow-dispatch"):
         events["workflow_dispatch"] = {}
-    if not events or config.keys() - {"repository", "artifact", "schedule", "workflow-dispatch"}:
+    if not events or config.keys() - {
+        "repository",
+        "artifact",
+        "waivers",
+        "schedule",
+        "workflow-dispatch",
+    }:
         message = "release-train needs schedule or workflow-dispatch and no unknown fields"
         raise ValueError(message)
     return events
@@ -86,11 +93,12 @@ def _gate(job: dict[str, JsonValue], name: str) -> None:
 def configure_train(
     workflow: dict[str, JsonValue],
     flow: Flow,
-    config: dict[str, JsonValue],
+    graph: Graph,
     digest: str,
     upload: str,
 ) -> None:
     """Gate every job directly and emit evidence only after every job succeeds."""
+    config = JSON.object(graph.provider.values["release-train"], "release-train")
     repo = JSON.string(config.get("repository"), "release repository")
     artifact = JSON.string(config.get("artifact"), "release artifact")
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo, re.ASCII) or not re.fullmatch(
@@ -102,7 +110,9 @@ def configure_train(
         flow.concurrency
         or flow.dependencies != DependencyPolicy.GRAPH
         or any(
-            node.condition or node.join_active or node.id.lower() in {"qg-admit", "qg-verified"}
+            node.condition
+            or node.join_active
+            or node.id.lower() in {"qg-admit", "qg-verified", "qg-watchdog"}
             for node in flow.nodes
         )
     ):
@@ -167,3 +177,11 @@ def configure_train(
             _receipt(upload, "candidate"),
         ],
     }
+    if "waivers" in config:
+        review_operations = frozenset(
+            node.operation
+            for review in graph.flows
+            if review.trigger == "pull-request"
+            for node in review.nodes
+        )
+        configure_waivers(jobs, flow, config["waivers"], review_operations)
