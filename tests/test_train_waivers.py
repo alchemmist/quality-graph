@@ -6,7 +6,7 @@ import signal
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
-from typing import TypedDict
+from typing import TYPE_CHECKING, TypedDict
 
 import pytest
 import yaml
@@ -14,6 +14,9 @@ from examples.train.lease import Lane, Receipt
 
 from qg_github.compiler import compile_graph
 from quality_graph_core.graph import Graph
+
+if TYPE_CHECKING:
+    from quality_graph_core.result import JsonValue
 
 SOURCE = Path("examples/train/qg.yaml").read_text().replace("verify", "flaky-tests")
 POLICY = "waivers: {issue: 42, tests: [flaky-tests]}"
@@ -33,8 +36,8 @@ class Job(TypedDict):
     steps: list[Step]
 
 
-def workflow(policy: str = POLICY) -> dict[str, Job]:
-    source = SOURCE.replace("artifact: source", f"artifact: source\n      {policy}")
+def workflow(policy: str = POLICY, source: str = SOURCE) -> dict[str, Job]:
+    source = source.replace("artifact: source", f"artifact: source\n      {policy}")
     project = compile_graph(Graph.from_yaml(source))
     train = next(f for f in project.files if f.path.name == "quality-graph-train.yml")
     jobs: dict[str, Job] = yaml.safe_load(train.content)["jobs"]
@@ -47,6 +50,11 @@ def workflow(policy: str = POLICY) -> dict[str, Job]:
 def test_waiver_policy(node: str) -> None:
     with pytest.raises(ValueError, match="root test"):
         workflow(POLICY.replace(NODE, node))
+
+
+def test_reject_self_hosted_waiver() -> None:
+    with pytest.raises(ValueError, match="hosted read-only"):
+        workflow(source=SOURCE.replace("ubuntu-latest", "self-hosted"))
 
 
 def test_opt_in_and_isolation() -> None:
@@ -67,8 +75,8 @@ class GitHub:
         self.cancelled = False
         self.failure = False
         self.calls = 0
-        self.signals: list[dict[str, object]] = []
-        self.comment = {
+        self.signals: list[dict[str, JsonValue]] = []
+        self.comment: dict[str, JsonValue] = {
             "body": COMMAND,
             "id": 87,
             "created_at": "03",
@@ -78,7 +86,7 @@ class GitHub:
             "html_url": "https://github.com/acme/demo/issues/42#issuecomment-87",
         }
 
-    def jobs(self) -> list[dict[str, object]]:
+    def jobs(self) -> list[JsonValue]:
         self.calls += 1
         done = self.calls > 1
         return [
@@ -104,7 +112,7 @@ class GitHub:
         assert timeout
         assert args[:2] == ["gh", "api"]
         path = args[2].removeprefix("repos/acme/demo/")
-        result: object
+        result: JsonValue
         if path == "actions/runs/91/attempts/1/jobs?per_page=100":
             result = [{"jobs": self.jobs()}]
         elif path == "issues/42/comments?since=01&per_page=100":
@@ -118,7 +126,7 @@ class GitHub:
             self.cancelled = True
             result = {}
         else:
-            result = {
+            responses: dict[str, JsonValue] = {
                 "actions/runs/91": {"head_sha": SHA, "run_attempt": 1, "run_started_at": "01"},
                 "issues/42": {},
                 "issues/comments/87": self.comment,
@@ -126,7 +134,8 @@ class GitHub:
                     "permission": self.permission,
                     "user": {"id": 5},
                 },
-            }[path]
+            }
+            result = responses[path]
         return json.dumps(result).encode()
 
 
