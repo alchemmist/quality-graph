@@ -33,3 +33,7 @@ Two other clocks matter. [Push visibility](../flows.md#push-visibility-on-github
 A published MR has a feedback loop **before** the report exists. The managed summary carries [markers](../../packages/gitlab/src/qg_gitlab/markers.py) acknowledging installation of trusted status. `gate` waits for the pipeline/flow marker; `execute` waits for its own job marker before setup. Both include project and digest. A retry requires a fresh job marker. `_acknowledged` checks the open MR, current pipeline and SHA and looks for a note from the configured publisher ID. An acknowledgement is not an approval or a passing result. Once admitted to run, the job writes `.qg/results/<flow>/<node>.json`. See [runtime scenarios](../../tests/integration/test_gitlab_runtime.py) and [identity tests](../../tests/test_gitlab_result.py).
 
 For publisher configuration use [doctor](../gitlab-doctor.md). `publish_from_environment` reads `QG_GITLAB_PROJECTS` as a nonempty JSON array. Explicit `QG_GITLAB_SERVER_URL` disables fallback to `CI_API_V4_URL`; check `QG_GITLAB_API_URL` separately. Never capture token values in diagnostics.
+
+For opt-in release test waivers, keep the [workflow wiring](../../packages/github/src/qg_github/waivers.py),
+controller, process supervisor and final receipt validation in sync. Run the
+[generated-script tests](../../tests/test_train_waivers.py) alongside the ordinary train tests.

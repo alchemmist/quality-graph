@@ -1,0 +1,35 @@
+import hashlib
+import json
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+env = os.environ
+repo = env['GITHUB_REPOSITORY']
+run = env['GITHUB_RUN_ID']
+sha = env['GITHUB_SHA']
+issue = env['WAIVER_ISSUE']
+if env['GITHUB_RUN_ATTEMPT'] != '1':
+    raise SystemExit('Waivers cannot be replayed on rerun')
+thread = f'issues/{issue}'
+run_path = f'actions/runs/{run}'
+
+
+def api(path, *args):
+    raw = subprocess.check_output(['gh', 'api', f'repos/{repo}/{path}', *args], timeout=30)
+    return json.loads(raw or 'null')
+
+
+def output(key, value):
+    with open(env['GITHUB_OUTPUT'], 'a') as stream:
+        print(f'{key}={value}', file=stream)
+
+
+def comments(start):
+    return api(f'{thread}/comments?since={start}&per_page=100', '--paginate', '--slurp')
+
+
+def signal(node, digest, cid):
+    return f'QG waiver authorized: {repo} #{issue} {run}/1 {sha} {node} {cid} {digest}'

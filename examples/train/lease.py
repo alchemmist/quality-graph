@@ -18,7 +18,7 @@ class Admission(TypedDict):
 
 
 Artifact = dict[str, str | int]
-Receipt = Mapping[str, str | Artifact]
+Receipt = Mapping[str, str | Artifact | list[Artifact]]
 
 
 @dataclass
@@ -28,6 +28,7 @@ class Lane:
     deployed: str
     owner: dict[str, str] | None = None
     artifact: Artifact | None = None
+    waiver_record: str = ""
     last: str = ""
     failure: str = ""
     retries: int = 0
@@ -71,10 +72,24 @@ class Lane:
         artifact = receipt.get("artifact")
         if not self.owner or not isinstance(artifact, dict) or not artifact:
             raise ValueError("missing candidate")
-        if receipt != {**self.owner, "base_sha": self.deployed, "artifact": artifact}:
+        expected: dict[str, str | Artifact | list[Artifact]] = {
+            **self.owner,
+            "base_sha": self.deployed,
+            "artifact": artifact,
+        }
+        if "waivers" in receipt:
+            waivers = receipt["waivers"]
+            if not isinstance(waivers, list) or not waivers:
+                raise ValueError("missing waiver evidence")
+            expected["waivers"] = waivers
+        record = json.dumps(receipt["waivers"], sort_keys=True) if "waivers" in receipt else ""
+        if receipt != expected:
             raise ValueError("stale candidate")
         if self.artifact is not None and artifact != self.artifact:
             raise ValueError("artifact changed")
+        if self.artifact is not None and record != self.waiver_record:
+            raise ValueError("waiver evidence changed")
+        self.waiver_record = record
         self.artifact = artifact.copy()
 
     def confirmed(self, receipt: Receipt) -> None:
@@ -82,6 +97,7 @@ class Lane:
         if not self.artifact:
             raise ValueError("deployment not started")
         self.claim(receipt)
+        self.waiver_record = ""
         self.deployed, self.owner, self.artifact = self.last, None, None
 
 
