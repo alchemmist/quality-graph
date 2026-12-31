@@ -1,0 +1,28 @@
+
+import html
+
+approved = json.loads(env['APPROVED'])
+needs = json.loads(env['RESULTS'])
+waivers = []
+for node in nodes:
+    decision = needs[node]['outputs']['decision']
+    if decision == 'passed' and node not in approved:
+        continue
+    cid, digest, start = approved[node]
+    comment = api(f'issues/comments/{cid}')
+    if comment['issue_url'] != f'https://api.github.com/repos/{repo}/{thread}':
+        raise SystemExit('Command moved')
+    checked = authorize(comment, node, start)
+    if not checked or checked[0] != digest or digest != decision:
+        raise SystemExit('Unverified waiver')
+    record = checked[1]
+    waivers.append(record)
+    with open(env['GITHUB_STEP_SUMMARY'], 'a') as summary:
+        print(f"**Waived by admin**: `{node}` by `{record['actor']}` at {record['timestamp']} "
+              f"[command]({record['url']})", file=summary)
+        print('\n    ' + html.escape(record['reason']), file=summary)
+if waivers:
+    path = Path('candidate.json')
+    candidate = json.loads(path.read_text())
+    candidate['waivers'] = waivers
+    path.write_text(json.dumps(candidate))

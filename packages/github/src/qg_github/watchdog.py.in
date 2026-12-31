@@ -1,0 +1,40 @@
+
+approved = {}
+seen = set()
+expected = set(json.loads(env['PROJECT_JOBS']))
+while True:
+    pages = api(f'{run_path}/attempts/1/jobs?per_page=100', '--paginate', '--slurp')
+    jobs = {job['name']: job for page in pages for job in page['jobs'] if job['name'] in expected}
+    if any(job['conclusion'] not in (None, 'success') for job in jobs.values()):
+        api(f'{run_path}/cancel', '--method', 'POST')
+        raise SystemExit('Release check failed')
+    if jobs.keys() == expected and all(job['conclusion'] == 'success' for job in jobs.values()):
+        for node, name in nodes.items():
+            steps = jobs[name]['steps']
+            acknowledgements = [s['conclusion'] for s in steps
+                                if s['name'] == 'Collect waiver acknowledgement']
+            if acknowledgements == ['success'] and node in approved:
+                continue
+            if acknowledgements != ['skipped']:
+                raise SystemExit('Missing or unauthorized acknowledgement')
+            approved.pop(node, None)
+        output('approved', json.dumps(approved))
+        break
+    active = {node: step['started_at'] for node, name in nodes.items()
+              if name in jobs and jobs[name]['status'] == 'in_progress' and node not in approved
+              for step in jobs[name]['steps']
+              if step['name'] == 'Run waivable test' and step['status'] == 'in_progress'}
+    if active:
+        for page in comments(current['run_started_at']):
+            for comment in page:
+                for node, start in active.items():
+                    key = node, comment['id']
+                    if node in approved or key in seen:
+                        continue
+                    seen.add(key)
+                    request = authorize(comment, node, start)
+                    if request:
+                        digest, _ = request
+                        api(f'{thread}/comments', '-f', 'body=' + signal(node, digest, comment['id']))
+                        approved[node] = [comment['id'], digest, start]
+    time.sleep(poll_delay())
