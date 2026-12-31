@@ -344,7 +344,7 @@ def test_shared_polling_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert runpy.run_path(str(script))["delays"] == (72, 24)
 
 
-@pytest.mark.parametrize("exit_code", [0, 9])
+@pytest.mark.parametrize("exit_code", [0, 9, 143])
 def test_cooperative_stop(
     execute: Execute, monkeypatch: pytest.MonkeyPatch, exit_code: int
 ) -> None:
@@ -353,9 +353,25 @@ def test_cooperative_stop(
     with pytest.raises(SystemExit) as result:
         execute(NODE)
     decision = Path("output").read_text().strip()
-    if exit_code:
+    if exit_code == 9:
         assert result.value.code != 0
         assert not decision
     else:
         assert result.value.code == 0
         assert decision == "decision=" + approved[NODE][1]
+
+
+@pytest.mark.parametrize("name", ["Run waivable test", "Collect waiver acknowledgement"])
+def test_reserved_waiver_steps(name: str) -> None:
+    source = SOURCE.replace(
+        "- uses: actions/checkout", f"- name: {name}\n        uses: actions/checkout"
+    )
+    with pytest.raises(ValueError, match="reserved"):
+        workflow(source=source)
+
+
+def test_implicit_bash_pipeline(execute: Execute, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QG_SCRIPT", "false | true")
+    with pytest.raises(SystemExit) as result:
+        execute(NODE)
+    assert result.value.code == 0
