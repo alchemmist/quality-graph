@@ -1,0 +1,62 @@
+import hashlib
+import json
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+env = os.environ
+repo = env['GITHUB_REPOSITORY']
+run = env['GITHUB_RUN_ID']
+sha = env['GITHUB_SHA']
+issue = env['WAIVER_ISSUE']
+if env['GITHUB_RUN_ATTEMPT'] != '1':
+    raise SystemExit('Waivers cannot be replayed on rerun')
+thread = f'issues/{issue}'
+run_path = f'actions/runs/{run}'
+
+
+api_env = dict(env, GH_TOKEN=env['QG_WAIVER_AUTH'])
+errors = (subprocess.SubprocessError, json.JSONDecodeError)
+requests = 0
+
+
+def api(path, *args):
+    global requests
+    for attempt in range(3):
+        requests += 1
+        try:
+            raw = subprocess.check_output(['gh', 'api', f'repos/{repo}/{path}', *args],
+                                          timeout=30, env=api_env)
+            result = json.loads(raw or 'null')
+            if '--slurp' in args:
+                requests += max(0, len(result) - 1)
+            return result
+        except errors as exc:
+            if path.startswith('collaborators/') and isinstance(exc, subprocess.CalledProcessError):
+                if re.search(rb'"status"\s*:\s*"?404\b', exc.output or b''):
+                    return {'permission': 'none'}
+            if attempt == 2 or '-f' in args or '--method' in args:
+                raise
+            time.sleep(30 * 2**attempt)
+
+
+def poll_delay():
+    global requests
+    delay = 12 * int(env.get('QG_POLL_WEIGHT', '1')) * max(1, requests)
+    requests = 0
+    return delay
+
+
+def output(key, value):
+    with open(env['GITHUB_OUTPUT'], 'a') as stream:
+        print(f'{key}={value}', file=stream)
+
+
+def comments(start):
+    return api(f'{thread}/comments?since={start}&per_page=100', '--paginate', '--slurp')
+
+
+def signal(node, digest, cid):
+    return f'QG waiver authorized: {repo} #{issue} {run}/1 {sha} {node} {cid} {digest}'

@@ -1,0 +1,71 @@
+
+import signal as signals
+
+node = env['QG_NODE_ID']
+child_env = dict(env)
+child_env.pop('QG_WAIVER_AUTH')
+child_env.pop('QG_POLL_WEIGHT')
+command = child_env.pop('QG_SCRIPT')
+bash = ['bash', '-e']
+if child_env.pop('QG_EXPLICIT_BASH') == '1':
+    bash = ['bash', '--noprofile', '--norc', '-eo', 'pipefail']
+child = subprocess.Popen([*bash, '-c', command],
+                         env=child_env, start_new_session=True)
+
+
+def stop():
+    try:
+        os.killpg(child.pid, signals.SIGTERM)
+        time.sleep(2)
+        child.poll()
+        os.killpg(child.pid, signals.SIGKILL)
+    except ProcessLookupError:
+        pass
+    return child.wait()
+
+
+def interrupt(*_):
+    raise SystemExit(1)
+
+
+signals.signal(signals.SIGTERM, interrupt)
+signals.signal(signals.SIGINT, interrupt)
+try:
+    while current is not None:
+        try:
+            code = child.wait(timeout=poll_delay())
+            break
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            start = current['run_started_at']
+            for page in comments(start):
+                for comment in page:
+                    body = comment['body'] or ''
+                    match = re.search(r' ([1-9][0-9]*) ([a-f0-9]{64})$', body)
+                    if not match or comment['user']['login'] != 'github-actions[bot]':
+                        continue
+                    cid, digest = match.groups()
+                    if body != signal(node, digest, cid):
+                        continue
+                    source = api(f'issues/comments/{cid}')
+                    if source['issue_url'] != f'https://api.github.com/repos/{repo}/{thread}':
+                        continue
+                    request = authorize(source, node, start)
+                    if not request or request[0] != digest or child.poll() is not None:
+                        continue
+                    code = stop()
+                    if code in (0, -signals.SIGTERM, -signals.SIGKILL, 128 + signals.SIGTERM):
+                        output('decision', digest)
+                        raise SystemExit(0)
+                    raise SystemExit(1)
+        except errors:
+            print('Waiver API unavailable; waiting for the actual test result')
+            break
+    code = child.wait()
+    if code == 0:
+        output('decision', 'passed')
+    raise SystemExit(code)
+finally:
+    if child.poll() is None or child.returncode not in (0, -signals.SIGTERM, -signals.SIGKILL):
+        stop()

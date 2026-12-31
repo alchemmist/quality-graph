@@ -32,7 +32,6 @@ from quality_graph_core.graph import (
     Profile,
     Step,
 )
-from quality_graph_core.json_values import JSON
 from quality_graph_core.projection import project_event
 from quality_graph_core.provider import (
     GeneratedFile,
@@ -450,7 +449,7 @@ def _compile_flows(graph: Graph, configuration: _GitHubConfiguration) -> Generat
             configure_train(
                 workflow,
                 flow,
-                JSON.object(graph.provider.values["release-train"], "release-train"),
+                graph,
                 digest,
                 configuration.upload_artifact_action,
             )
