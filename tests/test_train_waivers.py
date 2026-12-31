@@ -131,6 +131,8 @@ class GitHub:
             self.cancelled = True
             result = {}
         else:
+            if path == "collaborators/alice/permission" and self.permission == "missing":
+                raise subprocess.CalledProcessError(1, args, output=b'{"status":"404"}')
             responses: dict[str, JsonValue] = {
                 "actions/runs/91": {"head_sha": SHA, "run_attempt": 1, "run_started_at": "01"},
                 "issues/42": {},
@@ -230,6 +232,7 @@ def test_same_candidate(execute: Execute, github: GitHub, monkeypatch: pytest.Mo
     ("permission", "body"),
     [
         ("write", COMMAND),
+        ("missing", COMMAND),
         ("admin", COMMAND + "\n"),
         ("admin", COMMAND.replace("91", "92")),
         ("admin", COMMAND.replace("attempt 1", "attempt 2")),
@@ -339,3 +342,20 @@ def test_shared_polling_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         + "\nrequests = 3\ndelays = poll_delay(), poll_delay()\n"
     )
     assert runpy.run_path(str(script))["delays"] == (72, 24)
+
+
+@pytest.mark.parametrize("exit_code", [0, 9])
+def test_cooperative_stop(
+    execute: Execute, monkeypatch: pytest.MonkeyPatch, exit_code: int
+) -> None:
+    approved = json.loads(execute("qg-watchdog"))
+    monkeypatch.setenv("QG_SCRIPT", f"trap 'exit {exit_code}' TERM; sleep 60 & wait")
+    with pytest.raises(SystemExit) as result:
+        execute(NODE)
+    decision = Path("output").read_text().strip()
+    if exit_code:
+        assert result.value.code != 0
+        assert not decision
+    else:
+        assert result.value.code == 0
+        assert decision == "decision=" + approved[NODE][1]
