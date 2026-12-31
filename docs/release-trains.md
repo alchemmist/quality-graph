@@ -172,11 +172,20 @@ Use a nonblank reason of at most 300 characters without double quotes or line br
 predating the running step, reruns and duplicate authorizations do not count. The first valid
 command for that node wins. No comment text is evaluated as shell or workflow code.
 
-- `qg-watchdog` runs separately without checkout, polling every 15 seconds. It needs Actions
+- `qg-watchdog` runs separately without checkout. Failed or unexpectedly skipped project jobs
+  trigger cancellation. It needs Actions
   write to cancel on failure and Issues write to post an authorization digest. Budget one
   additional hosted runner while the train runs. The test job reads the signal and checks the
   original command and permission again before terminating the Bash process group (TERM, then
   KILL). Do not daemonize tests or detach them into separate sessions.
+- For one active train, polling targets 600 REST requests per repository per hour: 300 for
+  the watchdog and 300 shared equally among allowlisted tests. Each request (including extra
+  pages and retries) adds 12 seconds to the next watchdog delay or 12 seconds times the
+  allowlist size to the next supervisor delay. Allow headroom for bursts, verification and
+  other workflows; this is not a global rate limiter. Reads retry twice after 30 and 60 seconds.
+  If reads keep failing, the supervisor stops accepting waivers and waits for the real test
+  result. Controller or verification failures still block release. The supervisor uses its own
+  credential for API calls; the test keeps its original `GH_TOKEN`, if any.
 - A test that has already exited keeps its outcome. An acknowledged interruption skips the
   ordinary pass/fail collector and lets dependent jobs continue in the **same run**. Another
   job's failure still blocks the release.

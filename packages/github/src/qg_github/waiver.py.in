@@ -17,9 +17,33 @@ thread = f'issues/{issue}'
 run_path = f'actions/runs/{run}'
 
 
+api_env = dict(env, GH_TOKEN=env['QG_WAIVER_AUTH'])
+errors = (subprocess.SubprocessError, json.JSONDecodeError)
+requests = 0
+
+
 def api(path, *args):
-    raw = subprocess.check_output(['gh', 'api', f'repos/{repo}/{path}', *args], timeout=30)
-    return json.loads(raw or 'null')
+    global requests
+    for attempt in range(3):
+        requests += 1
+        try:
+            raw = subprocess.check_output(['gh', 'api', f'repos/{repo}/{path}', *args],
+                                          timeout=30, env=api_env)
+            result = json.loads(raw or 'null')
+            if '--slurp' in args:
+                requests += max(0, len(result) - 1)
+            return result
+        except errors:
+            if attempt == 2 or '-f' in args or '--method' in args:
+                raise
+            time.sleep(30 * 2**attempt)
+
+
+def poll_delay():
+    global requests
+    delay = 12 * int(env.get('QG_POLL_WEIGHT', '1')) * max(1, requests)
+    requests = 0
+    return delay
 
 
 def output(key, value):

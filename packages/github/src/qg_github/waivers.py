@@ -24,7 +24,7 @@ def _script(*parts: str) -> str:
     )
 
 
-def _supervise(job: dict[str, JsonValue], issue: str) -> None:
+def _supervise(job: dict[str, JsonValue], issue: str, count: int) -> None:
     steps = JSON.array(job["steps"], "steps")
     command, collect, upload, enforce = [JSON.object(step, "step") for step in steps[-4:]]
     inputs = JSON.object(collect["with"], "collection")
@@ -43,7 +43,12 @@ def _supervise(job: dict[str, JsonValue], issue: str) -> None:
     permissions.update(issues="read", actions="read")
     env = JSON.object(command.setdefault("env", {}), "command environment")
     env.update(
-        {"WAIVER_ISSUE": issue, "GH_TOKEN": GITHUB_AUTH_EXPRESSION, "QG_SCRIPT": command["run"]}
+        {
+            "WAIVER_ISSUE": issue,
+            "QG_WAIVER_AUTH": GITHUB_AUTH_EXPRESSION,
+            "QG_POLL_WEIGHT": str(count),
+            "QG_SCRIPT": command["run"],
+        }
     )
     command.update(
         {"name": "Run waivable test", "shell": "python", "run": _script("authorize", "supervise")}
@@ -106,9 +111,9 @@ def configure_waivers(
         job = JSON.object(jobs[node], "job")
         job["name"] = name
         if node in tests:
-            _supervise(job, issue)
+            _supervise(job, issue, len(tests))
     env: dict[str, JsonValue] = {
-        "GH_TOKEN": GITHUB_AUTH_EXPRESSION,
+        "QG_WAIVER_AUTH": GITHUB_AUTH_EXPRESSION,
         "WAIVER_ISSUE": issue,
         "WAIVER_NODES": json.dumps({node: names[node] for node in tests}),
     }

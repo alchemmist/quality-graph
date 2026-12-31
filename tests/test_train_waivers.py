@@ -73,7 +73,8 @@ class GitHub:
         """Simulate a single release attempt."""
         self.permission = "admin"
         self.cancelled = False
-        self.failure = False
+        self.failure = ""
+        self.outages = 0
         self.calls = 0
         self.signals: list[dict[str, JsonValue]] = []
         self.comment: dict[str, JsonValue] = {
@@ -94,7 +95,7 @@ class GitHub:
                 "name": f"QG release / {node}",
                 "started_at": "02",
                 "status": "completed" if done else "in_progress",
-                "conclusion": "failure"
+                "conclusion": self.failure
                 if self.failure and node == "accept"
                 else ("success" if done else None),
                 "steps": [
@@ -108,7 +109,8 @@ class GitHub:
             for node in (NODE, "accept", "package")
         ]
 
-    def api(self, args: list[str], *, timeout: int) -> bytes:
+    def api(self, args: list[str], *, timeout: int, env: dict[str, str]) -> bytes:
+        assert env["GH_TOKEN"] == env["QG_WAIVER_AUTH"]
         assert timeout
         assert args[:2] == ["gh", "api"]
         path = args[2].removeprefix("repos/acme/demo/")
@@ -116,6 +118,9 @@ class GitHub:
         if path == "actions/runs/91/attempts/1/jobs?per_page=100":
             result = [{"jobs": self.jobs()}]
         elif path == "issues/42/comments?since=01&per_page=100":
+            if self.outages:
+                self.outages -= 1
+                raise subprocess.CalledProcessError(1, args, stderr=b"API rate limit exceeded")
             result = [[self.comment, self.comment, *self.signals]]
         elif path == "issues/42/comments":
             self.signals.append(
@@ -152,6 +157,7 @@ def execute(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, github: GitHub) -> 
     jobs = workflow()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("GH_TOKEN", "read-only")
+    monkeypatch.setenv("QG_WAIVER_AUTH", "supervisor")
     monkeypatch.setattr(subprocess, "check_output", github.api)
     for key, value in {
         "GITHUB_REPOSITORY": "acme/demo",
@@ -161,17 +167,24 @@ def execute(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, github: GitHub) -> 
         "GITHUB_OUTPUT": "output",
         "GITHUB_STEP_SUMMARY": "summary",
         "QG_NODE_ID": NODE,
-        "QG_SCRIPT": 'test -z "$GH_TOKEN" || exit 1; sleep 60 & wait',
+        "QG_SCRIPT": 'test "$GH_TOKEN" = read-only && test -z "$QG_WAIVER_AUTH" || exit 1; '
+        "sleep 60 & wait",
     }.items():
         monkeypatch.setenv(key, value)
 
     def run(job: str) -> str:
+        monkeypatch.delenv("QG_POLL_WEIGHT", raising=False)
         step = jobs[job]["steps"][0 if job == "qg-watchdog" else 1]
         for key, value in step["env"].items():
             if key != "QG_SCRIPT" and not value.startswith("${{"):
                 monkeypatch.setenv(key, value)
         Path("output").write_text("")
-        code = step["run"].replace("time.sleep(15)", "pass").replace("timeout=15", "timeout=0.1")
+        code = (
+            step["run"]
+            .replace("time.sleep(poll_delay())", "pass")
+            .replace("timeout=poll_delay()", "timeout=0.1")
+            .replace("time.sleep(30 * 2**attempt)", "pass")
+        )
         Path("step.py").write_text(code)
         previous = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
         try:
@@ -230,7 +243,7 @@ def test_rejected(execute: Execute, github: GitHub, permission: str, body: str) 
 
 
 def test_failure_wins(execute: Execute, github: GitHub, monkeypatch: pytest.MonkeyPatch) -> None:
-    github.failure = True
+    github.failure = "failure"
     with pytest.raises(SystemExit, match="failed"):
         execute("qg-watchdog")
     assert github.cancelled
@@ -276,3 +289,53 @@ def test_ordinary_completion(execute: Execute, monkeypatch: pytest.MonkeyPatch) 
         execute(NODE)
     assert result.value.code == 0
     assert Path("output").read_text().strip() == "decision=passed"
+
+
+def test_skipped_job_cancels_release(execute: Execute, github: GitHub) -> None:
+    github.failure = "skipped"
+    with pytest.raises(SystemExit, match="failed"):
+        execute("qg-watchdog")
+    assert github.cancelled
+    assert github.calls == 1
+
+
+def test_transient_api_error(execute: Execute, github: GitHub) -> None:
+    github.outages = 1
+    assert NODE in json.loads(execute("qg-watchdog"))
+
+
+def test_rate_limit_keeps_test_running(
+    execute: Execute, github: GitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    github.outages = 4
+    monkeypatch.setenv(
+        "QG_SCRIPT",
+        'test "$GH_TOKEN" = read-only && test -z "$QG_WAIVER_AUTH" || exit 1; sleep 0.5',
+    )
+    with pytest.raises(SystemExit) as result:
+        execute(NODE)
+    assert result.value.code == 0
+    assert github.outages == 1
+    assert Path("output").read_text().strip() == "decision=passed"
+
+
+def test_shared_polling_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = SOURCE.replace(
+        "  accept:\n    run:", "  unit-tests:\n    run: true-command\n  accept:\n    run:"
+    ).replace("    flaky-tests: {}", "    flaky-tests: {}\n    unit-tests: {}")
+    jobs = workflow(POLICY.replace(NODE, f"{NODE}, unit-tests"), source)
+    step = jobs[NODE]["steps"][1]
+    assert step["env"]["QG_POLL_WEIGHT"] == "2"
+    assert "GH_TOKEN" not in step["env"]
+    for key, value in step["env"].items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "acme/demo")
+    monkeypatch.setenv("GITHUB_RUN_ID", "91")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    monkeypatch.setenv("GITHUB_SHA", SHA)
+    script = tmp_path / "budget.py"
+    script.write_text(
+        step["run"].partition("def authorize(")[0]
+        + "\nrequests = 3\ndelays = poll_delay(), poll_delay()\n"
+    )
+    assert runpy.run_path(str(script))["delays"] == (72, 24)
