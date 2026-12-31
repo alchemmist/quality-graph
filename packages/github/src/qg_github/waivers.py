@@ -40,6 +40,10 @@ def _supervise(job: dict[str, JsonValue], issue: str, count: int) -> None:
     ):
         message = "release waivers require hosted read-only single bash exit-code tests"
         raise ValueError(message)
+    reserved = {"Run waivable test", "Collect waiver acknowledgement"}
+    if any(JSON.object(step, "setup").get("name") in reserved for step in steps[:-4]):
+        message = "release waiver step names are reserved"
+        raise ValueError(message)
     permissions.update(issues="read", actions="read")
     env = JSON.object(command.setdefault("env", {}), "command environment")
     env.update(
@@ -48,6 +52,7 @@ def _supervise(job: dict[str, JsonValue], issue: str, count: int) -> None:
             "QG_WAIVER_AUTH": GITHUB_AUTH_EXPRESSION,
             "QG_POLL_WEIGHT": str(count),
             "QG_SCRIPT": command["run"],
+            "QG_EXPLICIT_BASH": str(int("shell" in command)),
         }
     )
     command.update(

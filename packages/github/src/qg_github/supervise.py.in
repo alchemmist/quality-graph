@@ -6,7 +6,10 @@ child_env = dict(env)
 child_env.pop('QG_WAIVER_AUTH')
 child_env.pop('QG_POLL_WEIGHT')
 command = child_env.pop('QG_SCRIPT')
-child = subprocess.Popen(['bash', '--noprofile', '--norc', '-eo', 'pipefail', '-c', command],
+bash = ['bash', '-e']
+if child_env.pop('QG_EXPLICIT_BASH') == '1':
+    bash = ['bash', '--noprofile', '--norc', '-eo', 'pipefail']
+child = subprocess.Popen([*bash, '-c', command],
                          env=child_env, start_new_session=True)
 
 
@@ -52,7 +55,7 @@ try:
                     if not request or request[0] != digest or child.poll() is not None:
                         continue
                     code = stop()
-                    if code in (0, -signals.SIGTERM, -signals.SIGKILL):
+                    if code in (0, -signals.SIGTERM, -signals.SIGKILL, 128 + signals.SIGTERM):
                         output('decision', digest)
                         raise SystemExit(0)
                     raise SystemExit(1)
