@@ -52,7 +52,7 @@ try:
                     if not request or request[0] != digest or child.poll() is not None:
                         continue
                     code = stop()
-                    if code in (-signals.SIGTERM, -signals.SIGKILL):
+                    if code in (0, -signals.SIGTERM, -signals.SIGKILL):
                         output('decision', digest)
                         raise SystemExit(0)
                     raise SystemExit(1)

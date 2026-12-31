@@ -33,7 +33,10 @@ def api(path, *args):
             if '--slurp' in args:
                 requests += max(0, len(result) - 1)
             return result
-        except errors:
+        except errors as exc:
+            if path.startswith('collaborators/') and isinstance(exc, subprocess.CalledProcessError):
+                if re.search(rb'"status"\s*:\s*"?404\b', exc.output or b''):
+                    return {'permission': 'none'}
             if attempt == 2 or '-f' in args or '--method' in args:
                 raise
             time.sleep(30 * 2**attempt)
