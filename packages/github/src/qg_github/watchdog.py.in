@@ -5,7 +5,7 @@ expected = set(json.loads(env['PROJECT_JOBS']))
 while True:
     pages = api(f'{run_path}/attempts/1/jobs?per_page=100', '--paginate', '--slurp')
     jobs = {job['name']: job for page in pages for job in page['jobs'] if job['name'] in expected}
-    if any(job['conclusion'] not in (None, 'success', 'skipped') for job in jobs.values()):
+    if any(job['conclusion'] not in (None, 'success') for job in jobs.values()):
         api(f'{run_path}/cancel', '--method', 'POST')
         raise SystemExit('Release check failed')
     if jobs.keys() == expected and all(job['conclusion'] == 'success' for job in jobs.values()):
@@ -37,4 +37,4 @@ while True:
                         digest, _ = request
                         api(f'{thread}/comments', '-f', 'body=' + signal(node, digest, comment['id']))
                         approved[node] = [comment['id'], digest, start]
-    time.sleep(15)
+    time.sleep(poll_delay())
