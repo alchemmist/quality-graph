@@ -1,5 +1,25 @@
 # Migrating an existing repository
 
+## Upgrade a GitHub release train to v0.2.28
+
+Existing trains keep their current behavior. If you do not need admin waivers, leave
+`waivers` out of the configuration. There is no new permission or runner requirement for
+those trains.
+
+To enable [in-progress test waivers](release-trains.md#waive-an-in-progress-test-opt-in):
+
+1. [Upgrade the CLI and GitHub provider together](installation.md#repository-pinned-installation)
+   and update your existing `runtime.action` pin to `alchemmist/quality-graph@QG_RELEASE_SHA`.
+1. Check that the publisher accepts and preserves the optional `waivers` array in
+   `candidate.json`. Never convert a waived result into a passing test in reports.
+1. Configure one eligible test and an issue in the same repository. Run `qg generate` and
+   `qg validate`. Review the generated permissions and the new `qg-watchdog` job before merging.
+1. Try a fresh dispatch in a non-production lane. Check that the candidate SHA and run ID
+   stay the same after a waiver and that the receipt links to the original command.
+
+To disable future waivers, remove the `waivers` block, regenerate and commit. Changing the
+configuration does not modify a workflow run already in progress.
+
 ## Upgrade GitHub workflows from v0.2.23
 
 1. Upgrade `quality-graph-cli` and `quality-graph-github` together. Pin `runtime.action` and

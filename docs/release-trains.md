@@ -144,6 +144,9 @@ Claim the exact bundle before side effects. Keep production credentials outside 
 
 ## Waive an in-progress test (opt-in)
 
+Available since **v0.2.28**. For an existing train, follow the
+[upgrade checklist](migration.md#upgrade-a-github-release-train-to-v0228) first.
+
 By default there is no comment listener or cancellation watchdog. To enable them, configure a
 real issue in the same repository and list individual **test** nodes under
 `provider.configuration.release-train`:
@@ -194,3 +197,23 @@ command for that node wins. No comment text is evaluated as shell or workflow co
   errors block publication. **Waived by admin** appears in the verification summary and in
   `candidate.json` under `waivers` with actor, reason, timestamp, permalink and run identity.
   Preserve that evidence through publication and deployment retries; it is not a test pass.
+
+### Check the outcome
+
+A bot reply means the watchdog authorized a request. It does **not** prove that the test
+stopped or that the release was verified. Check the `qg-verified` summary. To inspect the
+receipt from a successful run, use a fresh directory and substitute your run ID:
+
+```bash
+gh run download 52831682983 --name qg-candidate-1 --dir receipt
+jq '{run_id, head_sha, waivers: (.waivers // [])}' receipt/candidate.json
+```
+
+- **No reply:** check the configured issue, exact node ID, run ID and current admin access.
+  Allow time for polling. If you posted before the test started, post a new command while
+  the test is running instead of editing the old one.
+- **No waiver in a verified receipt:** the test may have finished before it could be stopped.
+  Inspect its ordinary result. Do not treat an issue comment as release evidence.
+- **Verification failed:** keep publication blocked. Inspect the watchdog and verification
+  logs, reconcile the lease and use a fresh authorized dispatch if needed. Re-running jobs
+  does not carry an authorization into a second attempt.
