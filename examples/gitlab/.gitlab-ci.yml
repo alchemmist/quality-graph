@@ -15,7 +15,7 @@ default:
   tags:
   - qg-execution
   before_script:
-  - python -m pip install --disable-pip-version-check quality-graph-gitlab==0.2.27
+  - python -m pip install --disable-pip-version-check quality-graph-gitlab==0.2.28
 qg:mr:test:
   stage: quality
   rules:
