@@ -1,0 +1,190 @@
+import base64
+import functools
+import hashlib
+import io
+import json
+import os
+import re
+import resource
+import subprocess
+import tempfile
+import time
+
+
+def _limit_git_files():
+    resource.setrlimit(resource.RLIMIT_FSIZE, (128 << 20, 128 << 20))
+
+
+def _git(directory, deadline, *args, data=b"", auth=""):
+    timeout = min(20, deadline - time.monotonic())
+    if timeout <= 0:
+        raise TimeoutError
+    with tempfile.TemporaryFile() as output:
+        subprocess.run(
+            ["git", *args],
+            input=data,
+            stdout=output,
+            stderr=subprocess.DEVNULL,
+            cwd=directory,
+            check=True,
+            timeout=timeout,
+            preexec_fn=_limit_git_files,
+            env={
+                "PATH": os.environ["PATH"],
+                "HOME": directory,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_TERMINAL_PROMPT": "0",
+                "AUTH": auth,
+            },
+        )
+        if output.tell() > 16 << 20:
+            raise ValueError("snapshot too large")
+        output.seek(0)
+        return output.read()
+
+
+def _unsupported(git, head, tree, paths):
+    """Reject non-regular objects, checkout transformations and LFS pointers."""
+    bad = {p for p in paths if tree[p][:2] not in ((b"100644", b"blob"), (b"100755", b"blob"))}
+    files = paths - bad
+    if not files:
+        return bad
+    attrs = git(
+        "check-attr", "--source=" + head, "-z", "--stdin", "--all", data=b"\0".join(files) + b"\0"
+    )
+    fields = attrs.split(b"\0")
+    if fields.pop():
+        raise ValueError("incomplete attributes")
+    entries = iter(fields)
+    for path, name, _ in zip(entries, entries, entries, strict=True):
+        if name in (b"filter", b"ident", b"working-tree-encoding", b"text", b"crlf", b"eol"):
+            bad.add(path)
+    small = {tree[p][2] for p in files if int(tree[p][3]) <= 1024}
+    if small:
+        stream = io.BytesIO(git("cat-file", "--batch", data=b"\n".join(small) + b"\n"))
+        pointers = set()
+        for oid in small:
+            actual, kind, size = stream.readline().split()
+            content = stream.read(int(size))
+            if actual != oid or kind != b"blob" or stream.read(1) != b"\n":
+                raise ValueError("incomplete blob")
+            if content.startswith((b"version https://git-lfs.", b"version https://hawser.")):
+                pointers.add(oid)
+        bad.update(p for p in files if tree[p][2] in pointers)
+    return bad
+
+
+def _select(tree, inputs):
+    paths = set()
+    for pattern in inputs:
+        raw = pattern.encode()
+        if raw.endswith(b"/**"):
+            prefix = raw[:-2]
+            matches = {path for path in tree if path.startswith(prefix)}
+        else:
+            matches = {raw} & tree.keys()
+        if not matches:
+            return set()
+        paths.update(matches)
+    return paths
+
+
+def _snapshot(git, head, workflow, policies, image):
+    raw = git("ls-tree", "-rlz", "--full-tree", head)
+    records = raw.split(b"\0")
+    if records.pop() or len(records) > 100_000:
+        raise ValueError("invalid or oversized tree")
+    tree = {}
+    for record in records:
+        header, path = record.split(b"\t", 1)
+        if path in tree:
+            raise ValueError("duplicate path")
+        tree[path] = tuple(header.split())
+    selected = {node: _select(tree, policy["inputs"]) for node, policy in policies.items()}
+    if tree[workflow][0] not in (b"100644", b"100755"):
+        raise ValueError("unsupported workflow")
+    bad = _unsupported(git, head, tree, set().union(*selected.values()))
+    keys = {}
+    for node, paths in selected.items():
+        if not paths or paths & bad:
+            continue
+        identity = [
+            "qg-snapshot-v1",
+            os.environ["GITHUB_REPOSITORY_ID"],
+            node,
+            policies[node],
+            image,
+        ]
+        key = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode())
+        for path in sorted(paths):
+            key.update(b"\0" + b" ".join(tree[path][:3]) + b"\t" + path)
+        keys[node] = key.hexdigest()
+    return tree[workflow][2].decode(), keys
+
+
+def _probe(policies, image):
+    repo = os.environ["GITHUB_REPOSITORY"]
+    server = os.environ["GITHUB_SERVER_URL"]
+    if server != "https://github.com" or not os.environ["GITHUB_REPOSITORY_ID"].isdigit():
+        raise ValueError("invalid repository")
+    ref = os.environ["GITHUB_WORKFLOW_REF"]
+    suffix = "@" + os.environ["GITHUB_REF"]
+    if not ref.startswith(repo + "/.github/workflows/") or not ref.endswith(suffix):
+        raise ValueError("invalid workflow")
+    workflow = ref[len(repo) + 1 : -len(suffix)].encode()
+    credentials = ("x-access-token:" + os.environ["GH_TOKEN"]).encode()
+    auth = "Authorization: Basic " + base64.b64encode(credentials).decode()
+    with tempfile.TemporaryDirectory() as directory:
+        git = functools.partial(_git, directory, time.monotonic() + 90)
+        git("init", "--bare", "--template=", "-q")
+
+        @functools.cache
+        def snapshot(head):
+            if not re.fullmatch("[0-9a-f]{40}", head):
+                raise ValueError("invalid SHA")
+            git(
+                "--config-env=http.extraHeader=AUTH",
+                "-c",
+                "http.followRedirects=false",
+                "-c",
+                "fetch.unpackLimit=1",
+                "fetch",
+                "--quiet",
+                "--depth=1",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--no-auto-maintenance",
+                f"{server}/{repo}.git",
+                head,
+                auth=auth,
+            )
+            return _snapshot(git, head, workflow, policies, image)
+
+        return globals()["history"](policies, snapshot, image)
+
+
+def _plan():
+    image = ""
+    policies = {}
+    try:
+        config = json.loads(os.environ["QG_POLICIES"])
+        if not isinstance(config, dict):
+            raise ValueError("invalid policies")
+        policies = config
+        parts = [os.environ[k] for k in ("ImageOS", "ImageVersion", "RUNNER_OS", "RUNNER_ARCH")]
+        if not all(re.fullmatch(r"[\w.-]{1,64}", part, re.ASCII) for part in parts):
+            raise ValueError("invalid image")
+        image = ":".join(parts)
+        if os.environ["QG_FORCE"].lower() == "true":
+            decisions = {node: {"reason": "force-fresh"} for node in policies}
+        else:
+            decisions = _probe(policies, image)
+    except Exception:
+        reason = "lookup-error" if image else "unknown-image"
+        decisions = {node: {"reason": reason} for node in policies}
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        print("image=" + image, file=output)
+        print("decisions=" + json.dumps(decisions, separators=(",", ":")), file=output)
+
+
+_plan()
