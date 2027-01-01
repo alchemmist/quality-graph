@@ -6,6 +6,7 @@ import re
 from importlib.resources import files
 from typing import TYPE_CHECKING
 
+from qg_github.reuse import configure_reuse
 from qg_github.waivers import GITHUB_AUTH_EXPRESSION, configure_waivers
 from quality_graph_core.graph import DependencyPolicy
 from quality_graph_core.json_values import JSON
@@ -17,6 +18,7 @@ if TYPE_CHECKING:
 
 MIN_INTERVAL = 5
 LEASE_AUTH_EXPRESSION = "${{ secrets.QG_LEASE_TOKEN }}"
+ADMITTED = "github.run_attempt == '1' && needs.qg-admit.outputs.reason == 'admitted'"
 
 
 def _schedule(value: JsonValue) -> str:
@@ -32,12 +34,21 @@ def _schedule(value: JsonValue) -> str:
     raise ValueError(message)
 
 
-def _events(config: dict[str, JsonValue]) -> dict[str, JsonValue]:
+def _events(config: dict[str, JsonValue], flow: Flow) -> dict[str, JsonValue]:
     events: dict[str, JsonValue] = {}
     if "schedule" in config:
         events["schedule"] = [{"cron": _schedule(config["schedule"])}]
     if JSON.boolean(config.get("workflow-dispatch", False), "workflow-dispatch"):
-        events["workflow_dispatch"] = {}
+        dispatch: dict[str, JsonValue] = {}
+        if flow.reuse:
+            dispatch["inputs"] = {
+                "force-fresh": {
+                    "description": "Execute all checks without reusing passing evidence",
+                    "type": "boolean",
+                    "default": False,
+                }
+            }
+        events["workflow_dispatch"] = dispatch
     if not events or config.keys() - {
         "repository",
         "artifact",
@@ -71,7 +82,7 @@ def _receipt(action: str, kind: str) -> dict[str, JsonValue]:
 def _gate(job: dict[str, JsonValue], name: str) -> None:
     needs = JSON.array(job.setdefault("needs", []), "needs")
     needs.append("qg-admit")
-    job["if"] = "github.run_attempt == '1' && needs.qg-admit.outputs.reason == 'admitted'"
+    job["if"] = ADMITTED
     env = JSON.object(job["env"], "job environment")
     env.update(
         QG_HEAD_SHA="${{ github.sha }}",
@@ -119,8 +130,12 @@ def configure_train(
             "release train requires an unconditional graph without concurrency or reserved jobs"
         )
         raise ValueError(message)
+    if flow.reuse and "waivers" in config:
+        message = "release train reuse cannot be combined with waivers"
+        raise ValueError(message)
     workflow.pop("concurrency")
-    workflow["on"] = _events(config)
+    events = _events(config, flow)
+    workflow["on"] = events
     workflow["name"] = "Quality Graph (release train)"
     jobs = JSON.object(workflow["jobs"], "jobs")
     name = artifact + "-${{ github.run_id }}-${{ github.run_attempt }}"
@@ -162,11 +177,13 @@ def configure_train(
             _receipt(upload, "admission"),
         ],
     }
+    if flow.reuse:
+        configure_reuse(jobs, flow, digest, ADMITTED, dispatch="workflow_dispatch" in events)
     jobs["qg-verified"] = {
         "runs-on": "ubuntu-latest",
         "permissions": {"actions": "read"},
         "needs": list(jobs),
-        "if": "github.run_attempt == '1' && needs.qg-admit.outputs.reason == 'admitted'",
+        "if": ADMITTED,
         "steps": [
             {
                 "shell": "bash",

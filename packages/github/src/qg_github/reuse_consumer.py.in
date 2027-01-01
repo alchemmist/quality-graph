@@ -1,0 +1,80 @@
+"""Validate the planner output on the runner before any project setup."""
+
+import json
+import os
+import re
+import time
+
+
+env = os.environ
+node = env["QG_NODE_ID"]
+now = int(time.time())
+fields = ("ImageOS", "ImageVersion", "RUNNER_OS", "RUNNER_ARCH")
+platform = [env.get(k, "") for k in fields]
+image = ":".join(platform)
+matched = all(platform) and image == env.get("QG_IMAGE")
+
+
+def unique(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("Duplicate decision")
+    return value
+
+
+def decision():
+    if env["QG_FORCE"].lower() == "true":
+        return {"reason": "force-fresh"}
+    if not matched:
+        return {"reason": "image-mismatch"}
+    try:
+        item = json.loads(env["QG_DECISIONS"], object_pairs_hook=unique)[node]
+        if set(item) == {"reason"} and item["reason"] != "hit" and re.fullmatch(
+            r"[a-zA-Z0-9 _-]{1,100}", item["reason"]
+        ):
+            return item
+        numbers = {"run", "job", "executed", "expires"}
+        if (
+            set(item) == numbers | {"reason", "head", "base", "image", "key"}
+            and item["reason"] == "hit"
+            and item["image"] == image
+            and all(type(item[k]) is int and item[k] > 0 for k in numbers)
+            and str(item["run"]) != env["GITHUB_RUN_ID"]
+            and all(re.fullmatch("[0-9a-f]{40}", item[k]) for k in ("head", "base"))
+            and item["head"] != item["base"]
+            and re.fullmatch("[0-9a-f]{64}", item["key"])
+            and item["expires"] == item["executed"] + int(env["QG_MAX_AGE"])
+            and item["executed"] <= now
+        ):
+            return item if now < item["expires"] else {"reason": "expired"}
+    except (ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return {"reason": "invalid-decision"}
+
+
+source = decision()
+hit = source["reason"] == "hit"
+receipt = {
+    "node": node,
+    "action": "reused" if hit else "execute",
+    "reason": source["reason"],
+    "run": env["GITHUB_RUN_ID"],
+    "head": env["QG_HEAD_SHA"],
+    "base": env["QG_BASE_SHA"],
+    "graph": env["QG_GRAPH_DIGEST"],
+}
+with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+    print("matched=" + str(matched).lower(), file=output)
+    print("hit=" + str(hit).lower(), file=output)
+    if hit:
+        repo = f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}"
+        url = f"{repo}/actions/runs/{source['run']}/job/{source['job']}"
+        age = now - source["executed"]
+        receipt.update(source=source, age=age, url=url)
+        origin = f"run {source['run']}, job {source['job']}"
+        text = f"Reused {node} from [{origin}]({url}) at `{source['head']}` ({age}s old)"
+        print("summary=" + text, file=output)
+    else:
+        with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            print(f"Executing {node}: {source['reason']}", file=summary)
+print(json.dumps(receipt, sort_keys=True))
