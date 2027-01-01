@@ -77,6 +77,18 @@
           ]
         }
       ],
+      "dependentSchemas": {
+        "reuse": {
+          "properties": {
+            "dependencies": {
+              "const": "graph"
+            },
+            "trigger": {
+              "const": "release-train"
+            }
+          }
+        }
+      },
       "if": {
         "properties": {
           "selection": {
@@ -164,6 +176,49 @@
           "minLength": 0,
           "pattern": "^[a-z][a-z0-9-]{0,62}$",
           "type": "string"
+        },
+        "reuse": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "environment": {
+                "minLength": 0,
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._+@:-]{0,127}$",
+                "type": "string"
+              },
+              "inputs": {
+                "items": {
+                  "maxLength": 255,
+                  "minLength": 0,
+                  "pattern": "^(?!(?:\\.{1,2}|\\.git)(?:/|$))[a-zA-Z0-9._+@-]+(?:/(?!(?:\\.{1,2}|\\.git)(?:/|$))[a-zA-Z0-9._+@-]+)*(?:/\\*\\*)?$",
+                  "type": "string"
+                },
+                "maxItems": 24,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "max-age": {
+                "minLength": 0,
+                "pattern": "^(?:[1-9]|[12][0-9]|30)d$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "inputs",
+              "environment",
+              "max-age"
+            ],
+            "type": "object"
+          },
+          "maxProperties": 16,
+          "minProperties": 1,
+          "propertyNames": {
+            "minLength": 0,
+            "pattern": "^[a-z][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "type": "object"
         },
         "selection": {
           "enum": [
