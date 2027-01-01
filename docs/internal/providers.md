@@ -37,3 +37,5 @@ For publisher configuration use [doctor](../gitlab-doctor.md). `publish_from_env
 For opt-in release test waivers, keep the [workflow wiring](../../packages/github/src/qg_github/waivers.py),
 controller, process supervisor and final receipt validation in sync. Run the
 [generated-script tests](../../tests/test_train_waivers.py) alongside the ordinary train tests.
+
+For [check reuse](../release-trains.md#reuse-a-passing-check), keep the eligibility declaration separate from change selection. The generated job must prove the original command ran without failure tolerance; a successful job alone can also represent a hit. Review source metadata validation together with any changes to generated step names or conditions.

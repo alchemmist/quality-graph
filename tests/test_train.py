@@ -122,3 +122,21 @@ def test_dispatch_only_preserves_profile_routing() -> None:
     assert train["on"] == {"workflow_dispatch": {}}
     assert train["jobs"]["verify"]["runs-on"] == runner
     assert train["jobs"]["qg-admit"]["runs-on"] == "ubuntu-latest"
+
+
+def test_reuse_example_keeps_current_bundle_and_all_required_jobs() -> None:
+    graph = Graph.from_yaml((ROOT / "reuse.yaml").read_text())
+    train = next(
+        item for item in compile_graph(graph).files if item.path.name.endswith("-train.yml")
+    )
+    jobs = yaml.safe_load(train.content)["jobs"]
+    original = yaml.safe_load((ROOT / train.path).read_text())["jobs"]
+    assert set(jobs["qg-verified"]["needs"]) == set(jobs) - {"qg-verified"}
+    assert jobs["qg-verified"]["if"] == original["qg-verified"]["if"]
+    assert jobs["qg-verified"]["steps"][0]["run"] == original["qg-verified"]["steps"][0]["run"]
+    assert jobs["package"]["needs"] == ["accept", "qg-admit"]
+    assert set(jobs["accept"]["needs"]) == {"syntax", "verify", "qg-admit"}
+    assert jobs["qg-reuse"]["needs"] == ["qg-admit"]
+    assert jobs["qg-reuse"]["if"] == jobs["syntax"]["if"]
+    assert "qg-reuse" in jobs["syntax"]["needs"]
+    assert "qg-reuse" not in jobs["verify"]["needs"]
