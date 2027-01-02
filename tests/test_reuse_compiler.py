@@ -50,7 +50,7 @@ flows:
       check: {inputs: [src/**, check.sh], environment: tools-v1, max-age: 1d}
 """
 IMAGE = "ubuntu24:20260117.5.0:Linux:X64"
-NOW = 1_800_000_000
+NOW = 10 * 86400
 HIT = {
     "reason": "hit",
     "head": "a" * 40,
