@@ -231,7 +231,7 @@ reuse:
     max-age: 7d
 ```
 
-In the [example](../examples/train/reuse.yaml), `syntax` runs `bash -n smoke.sh`.
+In the [example](https://github.com/alchemmist/quality-graph/blob/main/examples/train/reuse.yaml), `syntax` runs `bash -n smoke.sh`.
 If that command passes on A but packaging fails, B may reuse the pass even if
 other files changed. A second check can independently reuse a pass from another
 failed train. Reverting a file restores its earlier snapshot; intervening commits
