@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 FLOW = """
 version: 0
-runtime: {action: 'owner/runtime@1111111111111111111111111111111111111111'}
+runtime: {native-checks: false, action: 'owner/runtime@1111111111111111111111111111111111111111'}
 profiles: {default: {}}
 operations:
   quick: {run: make quick, policy: {approvals: {node: true}}}
@@ -180,11 +180,11 @@ def test_only_verified_inactive_paths_are_neutral(
     body = _body(port)
     assert "Decisions:" not in body
     assert "Inactive nodes:" not in body
-    assert "| Routing |" not in body
-    assert [line.split(" | ")[0] for line in body.splitlines() if line.startswith("| ")][2:] == [
-        "| Finish",
-        "| Merge",
-        f"| {branch.title()}",
+    assert "| [Routing](" not in body
+    assert [line.split("](")[0] for line in body.splitlines() if line.startswith("| ")][2:] == [
+        "| [Finish",
+        "| [Merge",
+        f"| [{branch.title()}",
     ]
     assert "Authorized execution skip" not in body
     assert "Result ignored" not in body
@@ -200,7 +200,7 @@ def test_first_attempt_inactive_skip_can_complete_before_creation() -> None:
     jobs["both"]["completed_at"] = "2026-12-26T12:49:54Z"
     port = _port(jobs, ("quick", "merge", "finish"))
     assert publish_workflow_run(port, event("completed")).status == ResultStatus.PASSED
-    assert "| Both |" not in _body(port)
+    assert "| [Both](" not in _body(port)
 
 
 def test_verified_inactive_path_needs_no_artifacts() -> None:
@@ -356,7 +356,7 @@ def test_missing_active_artifact_is_not_excused_by_skipped_ancestors() -> None:
 def test_reconciliation_and_status_use_the_same_verified_routing() -> None:
     port = _port(_jobs())
     reconcile_open_pulls(port, "main")
-    assert "| Quick |" in _body(port)
+    assert "| [Quick](" in _body(port)
     assert cast("dict[str, JsonValue]", last_write(port)[2])["conclusion"] == "success"
     port.requests.clear()
     set_response(port, RUNS_PATH, {"workflow_runs": [RUN]})
@@ -482,10 +482,10 @@ def test_watcher_replaces_pending_plan_on_each_revision_in_one_comment() -> None
         assert isinstance(payload, dict)
         previous = cast("str", payload["body"])
         assert ("Determining checks…" in previous) == (route is None)
-        assert ("| Quick | ⏳ waiting" in previous) == (route == "false")
-        assert ("| Deep | ⏳ waiting" in previous) == (route == "true")
-        assert ("| Merge | ⏳ waiting" in previous) == bool(route)
-        assert "| Route |" not in previous
+        assert (f"| [Quick]({run.url}) | ⏳ waiting" in previous) == (route == "false")
+        assert (f"| [Deep]({run.url}) | ⏳ waiting" in previous) == (route == "true")
+        assert (f"| [Merge]({run.url}) | ⏳ waiting" in previous) == bool(route)
+        assert "| [Route](" not in previous
         assert run.head_sha in previous
 
 
@@ -497,12 +497,12 @@ def test_schedule_uses_latest_planner_attempt_before_checks_start() -> None:
     set_response(port, JOBS_PATH, {"jobs": [_planner("true", 2), _planner("false", 1)]})
     reconcile_open_pulls(port, "main")
     body = _body(port)
-    assert "| Deep | ⏳ waiting" in body
-    assert "| Quick |" not in body
-    assert "| Short |" not in body
-    assert "| Finish | ⏳ waiting" in body
-    assert "| Both |" not in body
-    assert "| Nested |" not in body
+    assert "| [Deep](https://github.com/owner/repository/actions/runs/10) | ⏳ waiting" in body
+    assert "| [Quick](" not in body
+    assert "| [Short](" not in body
+    assert "| [Finish](https://github.com/owner/repository/actions/runs/10) | ⏳ waiting" in body
+    assert "| [Both](" not in body
+    assert "| [Nested](" not in body
 
 
 def test_cancelled_check_and_selected_blocked_descendants_remain_visible() -> None:
@@ -512,10 +512,15 @@ def test_cancelled_check_and_selected_blocked_descendants_remain_visible() -> No
     port = _port(jobs, ())
     assert publish_workflow_run(port, event("completed")).status == ResultStatus.FAILED
     body = _body(port)
-    assert "| Quick | 🚫 cancelled | Missing result |" in body
-    assert "| Merge | ⏭️ skipped | Blocked by upstream failure |" in body
-    assert "| Finish | ⏭️ skipped | Blocked by upstream failure |" in body
-    assert "| Deep |" not in body
+    assert "| [Quick](https://example.test/run/10) | 🚫 cancelled | Missing result |" in body
+    assert (
+        "| [Merge](https://example.test/run/10) | ⏭️ skipped | Blocked by upstream failure |" in body
+    )
+    assert (
+        "| [Finish](https://example.test/run/10) | ⏭️ skipped | Blocked by upstream failure |"
+        in body
+    )
+    assert "| [Deep](" not in body
 
 
 def test_previous_base_cannot_publish_a_plan_for_the_same_head() -> None:

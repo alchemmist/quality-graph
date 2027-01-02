@@ -466,12 +466,13 @@ def _completed_dashboard(
             if isinstance(result.provenance, Provenance)
         },
     )
+    native = execution.native_nodes
     for key, result in results.items():
         if result.status is ResultStatus.SKIPPED:
             authorized = (
                 key in permitted
                 and ApprovalTarget(ControlKind.NODE, key) in approvals
-                and _skipped_command(selected.get(key, {}), result.title)
+                and (key in native or _skipped_command(selected.get(key, {}), result.title))
             )
             note = (
                 "Command not executed: authorized whole-node ignore."
@@ -711,7 +712,7 @@ def _publish_check(port: GitHubPort, model: DashboardModel) -> bool:
         ),
         "output": {
             "title": "Quality Graph",
-            "summary": model.check_summary or model.message,
+            "summary": model.check_summary or model.message or model.status.value,
         },
     }
     if completed:

@@ -12,7 +12,7 @@ import yaml
 
 from qg_github.admission import contract_conflict
 from qg_github.artifacts import ArtifactError, DeclarationMismatchError, download_results
-from qg_github.compiler import EXECUTION_WORKFLOW, compile_graph
+from qg_github.compiler import EXECUTION_WORKFLOW, compile_graph, is_native
 from qg_github.decisions import path_plan
 from qg_github.fork_runs import UTC_SECOND
 from qg_github.github import GITHUB_PAGE_SIZE, GitHubError
@@ -20,12 +20,13 @@ from qg_github.presentation import pr_presentation_graph
 from qg_github.routing import Routing, verify_routing
 from quality_graph_core.graph import Graph, InvalidSelectorError
 from quality_graph_core.json_values import JSON
+from quality_graph_core.result import FailureKind, Provenance, Result, ResultStatus
 
 if TYPE_CHECKING:
     from qg_github.artifacts import ArtifactExpectation
     from qg_github.github import GitHubPort
     from quality_graph_core.provider import GeneratedProject
-    from quality_graph_core.result import JsonValue, Result
+    from quality_graph_core.result import JsonValue
 
 MAX_DECLARATION_BYTES = 1_048_576
 
@@ -38,6 +39,11 @@ class Execution:
     results: dict[str, Result]
     routing_jobs: dict[str, dict[str, JsonValue]]
     routing: Routing
+
+    @property
+    def native_nodes(self) -> frozenset[str]:
+        """Identify commands whose evidence comes directly from the verified workflow."""
+        return _native_ids(self.graph)
 
     @property
     def missing(self) -> set[str]:
@@ -55,7 +61,7 @@ def read_pr_results(
 ) -> Execution:
     """Verify run provenance while preserving the trusted checks and governance."""
     mismatch: DeclarationMismatchError | None = None
-    if not completed or not _uses_routing(graph):
+    if not completed or not _requires_jobs(graph):
         try:
             return _execution(port, graph, expectation, routed=False)
         except DeclarationMismatchError as error:
@@ -64,7 +70,7 @@ def read_pr_results(
     projected, compiled = _verified_head(port, graph, expectation.head_sha, mismatch)
     if mismatch is not None and compiled.graph_digest == expectation.graph_digest:
         raise mismatch
-    routed = completed and _uses_routing(projected)
+    routed = completed and (_requires_jobs(projected) or _requires_jobs(graph))
     if routed:
         _verify_workflow(port, expectation.head_sha, compiled)
     current = replace(
@@ -79,8 +85,17 @@ def read_pr_results(
     return _execution(port, projected, current, routed=routed)
 
 
-def _uses_routing(graph: Graph) -> bool:
-    return any(node.condition is not None or node.join_active for node in graph.nodes)
+def _native_ids(graph: Graph) -> frozenset[str]:
+    runtime = graph.provider.values.get("runtime")
+    if isinstance(runtime, dict) and runtime.get("native-checks") is False:
+        return frozenset()
+    return frozenset(node.id for node in graph.nodes if is_native(node))
+
+
+def _requires_jobs(graph: Graph) -> bool:
+    return bool(_native_ids(graph)) or any(
+        node.condition is not None or node.join_active for node in graph.nodes
+    )
 
 
 def _verified_head(
@@ -173,9 +188,57 @@ def _execution(
             },
             node_conclusions={key: str(job["conclusion"]) for key, job in jobs.items()},
         )
-    results = download_results(port, expectation)
+    native = _native_ids(graph)
+    portable = expectation.node_ids - native
+    results = (
+        download_results(port, replace(expectation, node_ids=portable))
+        if any(node.id in portable and node.condition is None for node in graph.nodes)
+        else {}
+    )
+    for node in graph.nodes:
+        if routed and node.id in native and jobs[node.id]["conclusion"] != "skipped":
+            results[node.id] = _native_result(expectation, node.id, node.title, jobs[node.id])
     routing = verify_routing(graph, jobs, results) if routed else Routing()
     return Execution(graph, results, jobs if routed else {}, routing)
+
+
+def _native_result(
+    expected: ArtifactExpectation, key: str, title: str, job: dict[str, JsonValue]
+) -> Result:
+    """Project a verified physical execution, retaining its original attempt on reruns."""
+    steps = job.get("steps")
+    outcomes = [step for step in steps if isinstance(step, dict)] if isinstance(steps, list) else []
+    commands = [step.get("conclusion") for step in outcomes if step.get("name") == f"Run {title}"]
+    gates = [
+        step.get("conclusion")
+        for step in outcomes
+        if step.get("name") == "Check pending node approval"
+    ]
+    avoided = commands == ["skipped"] and gates == ["success"]
+    if job.get("head_sha") != expected.head_sha or (
+        job["conclusion"] == "success" and not avoided and commands != ["success"]
+    ):
+        message = f"invalid native command evidence for node {key}"
+        raise ArtifactError(message)
+    status, failure = {
+        "success": (ResultStatus.SKIPPED if avoided else ResultStatus.PASSED, None),
+        "failure": (
+            ResultStatus.FAILED,
+            FailureKind.COMMAND if commands == ["failure"] else FailureKind.INFRASTRUCTURE,
+        ),
+        "cancelled": (ResultStatus.CANCELLED, FailureKind.CANCELLATION),
+    }.get(str(job["conclusion"]), (ResultStatus.FAILED, FailureKind.INFRASTRUCTURE))
+    provenance = Provenance(
+        expected.repository,
+        expected.head_sha,
+        expected.workflow_run_id,
+        expected.node_attempts[key],
+        expected.graph_digest,
+        expected.pull_request,
+        expected.flow_id,
+        expected.operation_ids.get(key),
+    )
+    return Result(key, title, status, provenance, failure)
 
 
 def _execution_jobs(

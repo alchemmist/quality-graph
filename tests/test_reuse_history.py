@@ -69,7 +69,6 @@ def jobs(number: int, head: str) -> list[dict[str, JsonValue]]:
                 step("QG image"),
                 step("QG reused", "skipped"),
                 step("QG execute", day=number),
-                step("QG enforce"),
                 step("Post QG checkout"),
             ],
         }
@@ -191,7 +190,6 @@ def test_reuse_only_never_mints_a_new_original_execution(timeline: Timeline) -> 
         step("QG image"),
         step("QG reused"),
         step("QG execute", "skipped"),
-        step("QG enforce", "skipped"),
     ]
     assert timeline.decide()["api"]["run"] == 101
     timeline.age = 86400
@@ -259,9 +257,8 @@ def test_invalid_source_metadata_aborts_lookup(
         (2, step("QG execute", "skipped")),
         (2, step("QG execute", "failure")),
         (2, step("Collect waiver acknowledgement")),
-        (3, step("QG enforce", "failure")),
-        (4, step("Post QG checkout", "failure")),
-        (4, step("QG execute")),
+        (3, step("Post QG checkout", "failure")),
+        (3, step("QG execute")),
     ],
 )
 def test_job_success_is_not_command_success(

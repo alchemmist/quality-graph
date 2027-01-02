@@ -73,10 +73,10 @@ def test_final_dashboard_links_each_node_to_its_github_job(
     publish_workflow_run(port, workflow_event())
 
     body = dashboard_body(fake_github)
-    format_row = next(line for line in body.splitlines() if line.startswith("| Formatting |"))
-    lint_row = next(line for line in body.splitlines() if line.startswith("| Lint |"))
-    assert f"[Logs]({FORMAT_URL})" in format_row
-    assert f"[Logs]({LINT_URL})" in lint_row
+    format_row = next(line for line in body.splitlines() if line.startswith("| [Formatting]("))
+    lint_row = next(line for line in body.splitlines() if line.startswith("| [Lint]("))
+    assert f"[Formatting]({FORMAT_URL})" in format_row
+    assert f"[Lint]({LINT_URL})" in lint_row
 
 
 def test_live_links_survive_finalization(fake_github: FakeGitHubScenario) -> None:
@@ -98,8 +98,8 @@ def test_live_links_survive_finalization(fake_github: FakeGitHubScenario) -> Non
 
     assert len(live_bodies) == 1
     for body in [*live_bodies, dashboard_body(fake_github)]:
-        assert f"[Logs]({FORMAT_URL})" in body
-        assert f"[Logs]({LINT_URL})" in body
+        assert f"[Formatting]({FORMAT_URL})" in body
+        assert f"[Lint]({LINT_URL})" in body
 
 
 def test_partial_rerun_keeps_the_job_attempt_that_produced_each_result(
@@ -145,11 +145,11 @@ def test_partial_rerun_keeps_the_job_attempt_that_produced_each_result(
     publish_workflow_run(port, event)
 
     body = dashboard_body(fake_github)
-    assert f"[Logs]({FORMAT_URL})" in body
-    assert f"[Logs]({RUN_URL}/job/202)" in body
+    assert f"[Formatting]({FORMAT_URL})" in body
+    assert f"[Lint]({RUN_URL}/job/202)" in body
     assert "/job/301" not in body
     assert "/job/302" not in body
-    assert f"[Logs]({LINT_URL})" not in body
+    assert f"[Lint]({LINT_URL})" not in body
 
 
 @pytest.mark.parametrize(
@@ -179,10 +179,10 @@ def test_unresolved_job_is_explicitly_labeled_as_a_workflow_run(
     publish_workflow_run(port, workflow_event())
 
     body = dashboard_body(fake_github)
-    row = next(line for line in body.splitlines() if line.startswith("| Formatting |"))
-    assert "[Workflow run](https://example.test/run/10)" in row
+    row = next(line for line in body.splitlines() if line.startswith("| [Formatting]("))
+    assert "](https://example.test/run/10)" in row
     assert "[Logs]" not in row
-    assert f"[Logs]({LINT_URL})" in body
+    assert f"[Lint]({LINT_URL})" in body
 
 
 def test_duplicate_graph_titles_do_not_select_a_job_by_title(
@@ -204,10 +204,10 @@ def test_duplicate_graph_titles_do_not_select_a_job_by_title(
     rows = [
         line
         for line in dashboard_body(fake_github).splitlines()
-        if line.startswith("| Formatting |")
+        if line.startswith("| [Formatting](")
     ]
     assert len(rows) == 2
-    assert all("[Workflow run]" in row and "[Logs]" not in row for row in rows)
+    assert all(f"[Formatting]({RUN_URL})" in row and "[Logs]" not in row for row in rows)
 
 
 @pytest.mark.parametrize("full", [False, True])
@@ -253,8 +253,8 @@ def test_rerun_waits_for_current_attempt_jobs(
 
     assert len(live_bodies) == 3
     format_url = f"{RUN_URL}/job/201" if full else FORMAT_URL
-    assert f"[Logs]({format_url})" in live_bodies[1]
-    assert f"[Logs]({RUN_URL}/job/202)" in live_bodies[1]
+    assert f"[Formatting]({format_url})" in live_bodies[1]
+    assert f"[Lint]({RUN_URL}/job/202)" in live_bodies[1]
 
 
 def test_job_links_are_resolved_across_http_pages(fake_github: FakeGitHubScenario) -> None:
@@ -267,8 +267,8 @@ def test_job_links_are_resolved_across_http_pages(fake_github: FakeGitHubScenari
     publish_workflow_run(port, workflow_event())
 
     body = dashboard_body(fake_github)
-    assert f"[Logs]({FORMAT_URL})" in body
-    assert f"[Logs]({LINT_URL})" in body
+    assert f"[Formatting]({FORMAT_URL})" in body
+    assert f"[Lint]({LINT_URL})" in body
 
 
 def test_artifact_failure_keeps_job_specific_logs(fake_github: FakeGitHubScenario) -> None:
@@ -282,8 +282,8 @@ def test_artifact_failure_keeps_job_specific_logs(fake_github: FakeGitHubScenari
 
     body = dashboard_body(fake_github)
     assert "could not be assembled" in body
-    assert f"[Logs]({FORMAT_URL})" in body
-    assert f"[Logs]({LINT_URL})" in body
+    assert f"[Formatting]({FORMAT_URL})" in body
+    assert f"[Lint]({LINT_URL})" in body
 
 
 @pytest.mark.parametrize("status_code", [404, 500])
@@ -330,9 +330,12 @@ def test_final_publication_survives_unavailable_job_metadata(
     assert outcome.published is True
     assert outcome.status is expected
     body = dashboard_body(fake_github)
-    assert "Formatting | ✅ passed" in body
-    assert f"Lint | {'✅' if lint_passed else '❌'} {expected.value}" in body
-    assert body.count("[Workflow run](https://example.test/run/10)") == 2
+    assert "[Formatting](https://example.test/run/10) | ✅ passed" in body
+    assert (
+        f"[Lint](https://example.test/run/10) | {'✅' if lint_passed else '❌'} {expected.value}"
+        in body
+    )
+    assert body.count("](https://example.test/run/10)") == 2
     assert "[Logs]" not in body
     checks = cast("list[dict[str, JsonValue]]", fake_github.snapshot()["checks"])
     assert len(checks) == 1
@@ -362,7 +365,7 @@ def test_final_publication_survives_malformed_job_responses(
     assert outcome.published is True
     assert outcome.status is ResultStatus.FAILED
     rendered = dashboard_body(fake_github)
-    assert rendered.count("[Workflow run](https://example.test/run/10)") == 2
+    assert rendered.count("](https://example.test/run/10)") == 2
     assert "[Logs]" not in rendered
     assert ("could not be assembled" in rendered) is expired
     checks = cast("list[dict[str, JsonValue]]", fake_github.snapshot()["checks"])

@@ -36,7 +36,7 @@ blocking nodes.
 
 Editing a hidden marker, a pull-request body, or ordinary Markdown cannot create approval.
 
-The dashboard and each Job Summary render controls from the same semantic control model and
+The dashboard and any collected Job Summary render controls from the same semantic control model and
 canonical command encoder. Job Summary controls are placed at the bottom under a collapsed **For
 repository administrators** section. If the summary limit omits actions, the complete semantic
 control set remains available in the uploaded result artifact.

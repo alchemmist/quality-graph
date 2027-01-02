@@ -11,6 +11,13 @@ checks out pull-request code. Downloaded artifacts are treated as untrusted data
 for metadata digest, archive size, file count, ZIP traversal and symlinks before JSON parsing.
 The parsed result is then checked for node identity, pull request, head SHA, run, attempt and graph digest.
 
+For [native checks](configuration.md#native-github-checks), the publisher verifies
+that the workflow at the immutable PR head exactly matches trusted compilation of
+an admissible declaration. It checks the physical job, run, attempt and head SHA,
+then requires one successful command step in a successful job. An avoided command
+requires a successful approval gate and current authorization, and stays skipped.
+A green job cannot replace an explicit report. No log parsing is involved.
+
 For reruns, result admission uses the last execution of each declared job at or before the
 publication attempt, resolved through GitHub attempt-specific job history. Retained artifacts
 are accepted only for that execution; a rerun with no result cannot reuse an older success.
@@ -18,8 +25,7 @@ Future attempts and conflicting results for the same node and attempt fail valid
 duplicate results are accepted. Missing, ambiguous, or incomplete job evidence fails closed.
 Raw passed results cannot override failed or cancelled job evidence. Approval policy is applied
 only after admission, preserving approvals of valid quality findings. The publisher, watcher, and
-administrator commands share this admission path. First attempts accept only attempt-1 artifacts
-and need no historical job lookup.
+administrator commands share this admission path. First attempts accept only attempt-1 evidence. Native and routed checks require job metadata even on the first attempt.
 
 The event publisher serializes associated runs by PR number, falling back to head SHA for
 empty associations. The queue includes live observation, so a newer job can wait for an
@@ -29,7 +35,7 @@ defer publication rather than authorize a write.
 
 One publisher invocation owns the live dashboard for the complete workflow run. It polls
 authoritative GitHub job state and merges every node by its stable graph identity, so parallel
-jobs cannot overwrite each other's lifecycle. The watcher finalizes artifact-derived state when
+jobs cannot overwrite each other's lifecycle. The watcher finalizes verified state when
 all declared jobs are terminal, while the completed event shares the same concurrency group and
 independently repairs the final state. Both paths update the same check run through its stable
 workflow-run identity.
@@ -92,7 +98,7 @@ diagnostic. The publisher may have admitted the results and found a blocking iss
 such as a warning that fails the base policy. Admission can also fail:
 `policy rejection: decision route condition.changed ...` calls for a
 contract review, whereas `Missing result artifacts` calls for checking result uploads.
-Native success cannot substitute for verified artifacts.
+Native success cannot substitute for a required report artifact.
 
 Until single-PR topology promotion is supported, use two reviewed changes for a DAG
 replacement:

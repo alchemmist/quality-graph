@@ -128,7 +128,7 @@ def test_planner_follows_admission_without_weakening_dependencies() -> None:
     assert "github.token" not in str(jobs["check"])
     assert "LEASE_TOKEN" not in str(jobs["check"])
     assert jobs["check"]["name"] == "QG release / check / ${{ needs.qg-reuse.outputs.image }}"
-    assert jobs["package"]["steps"][1]["continue-on-error"] is True
+    assert "continue-on-error" not in jobs["package"]["steps"][1]
     disabled = workflow(SOURCE.partition("    reuse:")[0])
     assert disabled["on"]["workflow_dispatch"] == {}
     assert "qg-reuse" not in disabled["jobs"]
@@ -247,9 +247,7 @@ def test_force_fresh_planner_runs_both_embedded_resources(
 
 
 def test_hit_skips_all_original_steps(runner: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    guard, image, reused, checkout, execute, collect, upload, enforce = workflow()["jobs"]["check"][
-        "steps"
-    ]
+    guard, image, reused, checkout, execute = workflow()["jobs"]["check"]["steps"]
     assert guard["env"]["QG_DECISIONS"] == "${{ needs.qg-reuse.outputs.decisions }}"
     outputs = run_script(runner, guard)
     assert outputs["hit"] == outputs["matched"] == "true"
@@ -258,8 +256,6 @@ def test_hit_skips_all_original_steps(runner: Path, capsys: pytest.CaptureFixtur
     assert reused["name"] == "QG reused"
     assert reused["if"] == "steps.reuse.outputs.hit == 'true'"
     assert checkout["if"] == execute["if"] == "steps.reuse.outputs.hit != 'true'"
-    for step in (collect, upload, enforce):
-        assert step["if"] == "always() && steps.reuse.outputs.hit != 'true'"
     assert "Reused check" in outputs["summary"]
     assert "a" * 40 in outputs["summary"]
     assert "https://github.com/acme/demo/actions/runs/25/job/127" in outputs["summary"]
@@ -306,18 +302,14 @@ def test_expiry_after_prerequisite_runs_real_failing_check(
     runner: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(time, "time", lambda: NOW + 86400)
-    guard, _, _, checkout, execute, collect, _, enforce = workflow()["jobs"]["check"]["steps"]
+    guard, _, _, checkout, execute = workflow()["jobs"]["check"]["steps"]
     assert run_script(runner, guard)["hit"] == "false"
     assert (runner / "summary").read_text() == "Executing check: expired\n"
     assert checkout["with"]["persist-credentials"] == "false"
     assert checkout["with"]["ref"] == "${{ github.sha }}"
     assert execute["name"] == "QG execute"
     assert "continue-on-error" not in execute
-    assert collect["with"]["command-outcome"] == "${{ steps.quality-command.outcome }}"
-    assert enforce["name"] == "QG enforce"
     (runner / "check.sh").write_text("echo checked >> count\nexit 1\n")
     shell = partial(anyio.run_process, check=False)
     assert anyio.run(shell, ["bash", "-e", "-c", execute["run"]]).returncode == 1
     assert (runner / "count").read_text() == "checked\n"
-    monkeypatch.setenv("EXIT_CODE", "1")
-    assert anyio.run(shell, ["bash", "-e", "-c", enforce["run"]]).returncode == 1

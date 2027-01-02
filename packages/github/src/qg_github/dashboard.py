@@ -32,7 +32,6 @@ class DashboardRow:
     metric: str
     summary_url: str
     logs_url: str
-    logs_label: str = "Logs"
 
 
 @dataclass(frozen=True)
@@ -133,7 +132,6 @@ def final_dashboard(
                 dashboard_metric(result),
                 f"{run.url}#quality-graph-{node.id}",
                 (job_urls or {}).get(node.id, run.url),
-                "Logs" if node.id in (job_urls or {}) else "Workflow run",
             )
         )
         if result is not None and (result.controls or result.notes):
@@ -149,7 +147,7 @@ def final_dashboard(
         aggregate_status(
             row.status for node, row in zip(graph.nodes, rows, strict=True) if node.policy.blocking
         ),
-        "Detailed diagnostics and metrics are available in each Job Summary.",
+        "",
         run.id,
         run.attempt,
         run.head_sha,
@@ -174,7 +172,6 @@ def pending_dashboard(
             "—",
             f"{run.url}#quality-graph-{node.id}",
             run.url,
-            "Workflow run",
         )
         for node in graph.nodes
     )
@@ -206,7 +203,6 @@ def live_dashboard(
             "—",
             f"{run.url}#quality-graph-{node.node_id}",
             (job_urls or {}).get(node.node_id, run.url),
-            "Logs" if node.node_id in (job_urls or {}) else "Workflow run",
         )
         for node in nodes
     )
@@ -265,12 +261,12 @@ def dashboard_metric(result: Result | None) -> str:
 def _table_rows(rows: tuple[DashboardRow, ...]) -> list[str]:
     if not rows:
         return []
-    lines = ["| Check | Status | Metrics | Details |", "| --- | --- | --- | --- |"]
+    lines = ["| Check | Status | Metrics |", "| --- | --- | --- |"]
     for row in rows:
         title = _table(row.title)
         status = f"{_status_icon(row.status)} {row.status.value}"
-        details = f"[Summary]({row.summary_url}) · [{row.logs_label}]({row.logs_url})"
-        cells = [title, status, row.metric, details]
+        label = title.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+        cells = [f"[{label}]({row.logs_url})", status, row.metric]
         lines.append("| " + " | ".join(cells) + " |")
     return lines
 
@@ -280,8 +276,7 @@ def _render(model: DashboardModel) -> str:
         label_state_marker(model.managed_labels),
         f"## {_status_icon(model.status)} Quality Graph",
         "",
-        model.message,
-        "",
+        *([model.message, ""] if model.message else []),
         *_table_rows(model.rows),
     ]
     if model.control_groups:

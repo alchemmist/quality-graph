@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
 SOURCE = """
 version: 0
-runtime: {action: 'owner/runtime@1111111111111111111111111111111111111111'}
+runtime: {native-checks: false, action: 'owner/runtime@1111111111111111111111111111111111111111'}
 profiles: {default: {}}
 operations:
   lint: {run: make lint, policy: {approvals: {node: true}}}

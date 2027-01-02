@@ -126,8 +126,8 @@ def test_dashboard_renderer_outputs_status_metrics_links_and_controls() -> None:
     rendered = render_dashboard(model)
 
     assert "## ❌ Quality Graph" in rendered
-    assert "| Lint | ❌ failed |" in rendered
-    assert "[Summary](https://example.test/run/10#quality-graph-lint)" in rendered
+    assert "| [Lint](https://example.test/run/10) | ❌ failed |" in rendered
+    assert "[Summary]" not in rendered
     assert "- [x] finding: `finding`" in rendered
     assert "Run `10` attempt `2`" in rendered
 
@@ -163,7 +163,7 @@ def test_dashboard_metric_has_empty_placeholder() -> None:
 def test_oversized_dashboard_retains_run_footer() -> None:
     graph = Graph.from_yaml(GRAPH)
     model = final_dashboard(graph, {}, DashboardRun(10, 2, "a" * 40, "https://example.test/run/10"))
-    body = render_dashboard(replace(model, rows=model.rows * 500))
+    body = render_dashboard(replace(model, rows=model.rows * 1000))
     assert "Report truncated" in body
     assert body.rstrip().endswith(f"Run `10` attempt `2` · head `{'a' * 40}`")
     assert len(body) < 65536
