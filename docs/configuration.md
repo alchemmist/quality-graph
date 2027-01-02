@@ -26,7 +26,29 @@ schema is [`schemas/graph-v0.schema.json`](https://github.com/alchemmist/quality
 
 Unknown fields fail closed.
 
-`runtime.action` executes inside pull-request jobs and remains part of graph provenance.
+## Native GitHub checks
+
+**Unreleased.** A blocking, single-command check without a report path and with
+standard error severity runs directly in Actions. The command keeps its original
+stdout, stderr and exit status. There is no QG collector, result upload, enforcement
+step or generated Job Summary for that command. Click its name in the
+[dashboard](flows.md#reading-the-pr-dashboard) to open the job. The publisher
+reads job metadata, not logs. GitHub's masking and log retention still apply.
+
+Node approval adds the pre-command gate, not a result upload. Multi-step checks,
+advisory checks, custom severity policies, explicit report files and waiver-enabled
+trains retain collection. User-defined uploads are unchanged. This execution mode
+is unrelated to the [native JSON adapter](adapters.md#native-json).
+
+Set `provider.configuration.runtime.native-checks: false` to retain portable results
+for ordinary checks when another tool consumes `quality-result-*` artifacts.
+Explicit release [reuse](release-trains.md#reuse-a-passing-check) requires direct
+execution and takes precedence for those nodes. Before upgrading an existing
+publisher, follow the [migration steps](migration.md#native-github-checks).
+
+## GitHub runtime pins
+
+`runtime.action` runs collection and approval gates inside pull-request jobs and remains part of graph provenance.
 `runtime.publisher-action` executes only in the trusted default-branch publisher without checking
 out pull-request code. It does not change execution provenance, which permits a reviewed publisher
 upgrade to land without invalidating artifacts produced by the existing execution runtime. Both

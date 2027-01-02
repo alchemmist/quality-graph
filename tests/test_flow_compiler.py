@@ -12,7 +12,8 @@ from quality_graph_core.graph import DependencyPolicy, Graph
 
 SOURCE = (
     "version: 0\n"
-    "runtime: {action: 'owner/runtime@1111111111111111111111111111111111111111'}\n"
+    "runtime: {native-checks: false, "
+    "action: 'owner/runtime@1111111111111111111111111111111111111111'}\n"
     "profiles: {default: {}}\n"
     "operations: {lint: {run: make lint}, test: {run: make test}}\n"
     "flows:\n"

@@ -271,7 +271,9 @@ def test_invalid_artifacts_publish_terminal_failure_from_job_state_over_http() -
     comments = cast("list[dict[str, object]]", observed["comments"])
     checks = cast("list[dict[str, object]]", observed["checks"])
     assert "could not be assembled" in cast("str", comments[0]["body"])
-    assert "Formatting | ✅ passed" in cast("str", comments[0]["body"])
+    assert "[Formatting](https://example.test/run/10) | ✅ passed" in cast(
+        "str", comments[0]["body"]
+    )
     assert checks[0]["status"] == "completed"
     assert checks[0]["conclusion"] == "failure"
 
@@ -322,7 +324,7 @@ def test_completed_workflow_finalizes_when_pull_request_renames_graph_nodes() ->
     assert outcome.status is ResultStatus.FAILED
     comments = cast("list[dict[str, object]]", observed["comments"])
     checks = cast("list[dict[str, object]]", observed["checks"])
-    assert "Lint | ❌ failed" in cast("str", comments[0]["body"])
+    assert "[Lint](https://example.test/run/10) | ❌ failed" in cast("str", comments[0]["body"])
     assert checks[0]["status"] == "completed"
 
 

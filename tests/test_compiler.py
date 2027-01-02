@@ -444,7 +444,7 @@ def test_compiler_preserves_optional_step_job_and_label_fields() -> None:
         (
             GRAPH.replace(
                 f"  configuration:\n    default-branch: main\n"
-                f"    runtime:\n      action: {RUNTIME}\n",
+                f"    runtime:\n      action: {RUNTIME}\n      native-checks: false\n",
                 "  configuration: {}\n",
             ),
             "requires a runtime object",

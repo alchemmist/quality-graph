@@ -156,10 +156,10 @@ def test_job_coordinator_merges_parallel_job_lifecycle_without_lost_updates() ->
     assert publish_workflow_jobs(port, 42, nodes, run) is False
 
     writes = [request[2]["body"] for request in port.requests if request[0] in {"POST", "PATCH"}]
-    assert "| Formatting | 🚀 in_progress |" in writes[0]
-    assert "| Lint | ⏳ waiting |" in writes[0]
-    assert "| Formatting | ✅ passed |" in writes[1]
-    assert "| Lint | 🚀 in_progress |" in writes[1]
+    assert "| [Formatting](https://example.test/run/10) | 🚀 in_progress |" in writes[0]
+    assert "| [Lint](https://example.test/run/10) | ⏳ waiting |" in writes[0]
+    assert "| [Formatting](https://example.test/run/10) | ✅ passed |" in writes[1]
+    assert "| [Lint](https://example.test/run/10) | 🚀 in_progress |" in writes[1]
 
 
 def test_requested_event_finalizes_after_every_node_is_terminal() -> None:
@@ -649,8 +649,8 @@ def test_completed_event_preserves_job_statuses_when_artifact_provenance_is_stal
         request for request in port.requests if request[0] == "POST" and "comments" in request[1]
     )
     assert "final dashboard could not be assembled" in comment[2]["body"]
-    assert "| Formatting | ✅ passed |" in comment[2]["body"]
-    assert "| Lint | ❌ failed |" in comment[2]["body"]
+    assert "| [Formatting](https://example.test/run/10) | ✅ passed |" in comment[2]["body"]
+    assert "| [Lint](https://example.test/run/10) | ❌ failed |" in comment[2]["body"]
 
 
 def test_completed_event_preserves_partial_results_when_dependencies_skip() -> None:
@@ -672,8 +672,8 @@ def test_completed_event_preserves_partial_results_when_dependencies_skip() -> N
     comment = next(
         request for request in port.requests if request[0] == "POST" and "comments" in request[1]
     )
-    assert "| Formatting | ✅ passed |" in comment[2]["body"]
-    assert "| Lint | ⏭️ skipped |" in comment[2]["body"]
+    assert "| [Formatting](https://example.test/run/10) | ✅ passed |" in comment[2]["body"]
+    assert "| [Lint](https://example.test/run/10) | ⏭️ skipped |" in comment[2]["body"]
 
 
 def test_publisher_rejects_stale_head_and_superseded_run() -> None:

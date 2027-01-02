@@ -13,6 +13,7 @@ For the vocabulary of execution events and dependency policy see [CONTEXT](../..
 | `Result`, `Finding`, `FailureKind`, `GitLabProvenance`, `graphDigest` | [Evidence](architecture.md#evidence) | [result](../../packages/core/src/quality_graph_core/result.py) |
 | `ApprovalTarget`, `EffectiveGraph`, `Control`, severity | [Policies](../configuration.md#policies-and-labels) | [policy](../../packages/core/src/quality_graph_core/policy.py) |
 | `qg_github`, `QG_OPERATION`, `QG_GRAPH_DIGEST`, `QG_NODE_ID`, `QG_FLOW_ID` | [GitHub](providers.md#github) | [Action](../../action.yml), [compiler](../../packages/github/src/qg_github/compiler.py) |
+| `native-checks`, GitHub command logs | [Native checks](../configuration.md#native-github-checks) | [compiler](../../packages/github/src/qg_github/compiler.py), [job verification](../../packages/github/src/qg_github/declarations.py) |
 | `qg_paths`, `PathPlan`, physical job, copied attempt | [GitHub](providers.md#github) | [decisions](../../packages/github/src/qg_github/decisions.py), [execution history](../../packages/github/src/qg_github/declarations.py) |
 | `merge.required`, `required-checks sync`, `RequiredChecksPlan` | [Branch settings](providers.md#presentation-and-branch-settings) | [sync](../../packages/github/src/qg_github/required_checks.py) |
 | `workflow_run`, watcher, `Quality Graph` aggregate, dashboard | [Publisher selection](../configuration.md#choosing-a-github-pr-publisher) | [publication](../../packages/github/src/qg_github/publication.py), [transport](../../packages/github/src/qg_github/github.py) |

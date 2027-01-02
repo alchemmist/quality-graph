@@ -29,7 +29,7 @@ _JOB_ENV = {
     "QG_NODE_TITLE",
     "QG_GRAPH_DIGEST",
 }
-_STEP_COUNT = 5
+_STEP_COUNT = 2
 
 
 def _script(*names: str) -> DecisionScript:
@@ -64,25 +64,19 @@ def _branch(job: dict[str, JsonValue], max_age: int, force: str) -> None:
     ):
         message = "release reuse requires ubuntu-latest, no custom environment and checkout only"
         raise ValueError(message)
-    checkout, command, collect, upload, enforce = [JSON.object(step, "step") for step in steps]
-    inputs = JSON.object(collect["with"], "collection")
+    checkout, command = [JSON.object(step, "step") for step in steps]
     if (
         command.get("id") != "quality-command"
         or "run" not in command
         or command.get("shell", "bash") != "bash"
         or command.keys() & {"with", "env", "if"}
         or "${{" in str(command)
-        or inputs["adapter"] != "exit-code"
-        or inputs["report-path"]
+        or "continue-on-error" in command
     ):
         message = "release reuse requires one static Bash exit-code check without reports"
         raise ValueError(message)
     _checkout(checkout)
-    command.pop("continue-on-error")
     command.update({"name": "QG execute", "if": _MISS})
-    enforce["name"] = "QG enforce"
-    for step in (collect, upload, enforce):
-        step["if"] = f"always() && {_MISS}"
     JSON.array(job["needs"], "needs").append("qg-reuse")
     job["name"] = f"QG release / {env['QG_NODE_ID']} / {_IMAGE}"
     job["steps"] = [

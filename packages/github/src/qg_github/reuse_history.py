@@ -199,19 +199,15 @@ def _epoch(timestamp: str) -> int:
 
 
 def _execution(job: _Job) -> int | None:
-    required = ["QG image", "QG reused", "QG execute", "QG enforce"]
+    required = ["QG image", "QG reused", "QG execute"]
     steps = job["steps"]
     selected = [step for step in steps if step["name"] in required]
     if [step["name"] for step in selected] != required or any(
         step["status"] != "completed" for step in steps
     ):
         return 0
-    image, reused, command, enforce = selected
-    if (
-        _passed(image)
-        and _passed(reused)
-        and command["conclusion"] == enforce["conclusion"] == "skipped"
-    ):
+    image, reused, command = selected
+    if _passed(image) and _passed(reused) and command["conclusion"] == "skipped":
         return None
     if reused["conclusion"] != "skipped" or any(
         not _passed(step) for step in steps if step is not reused

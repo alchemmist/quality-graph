@@ -23,39 +23,6 @@ jobs:
       - run: git fsck --no-dangling
         name: Run Verify
         id: quality-command
-        continue-on-error: true
-      - name: Collect Verify result
-        id: quality-result
-        if: always()
-        uses: alchemmist/quality-graph@be876482dcac45c89411cf3ce9ae6d35794c7a8a
-        with:
-          operation: collect
-          node-id: verify
-          title: Verify
-          adapter: exit-code
-          report-path: ''
-          command-outcome: ${{ steps.quality-command.outcome }}
-          graph-digest: a3fd0b008babb56257d978cc37aa5a506543dc82324be0afaff0071c72bfe383
-          approval-findings: 'true'
-          approval-files: 'false'
-          approval-node: 'false'
-          flow-id: review
-          operation-id: verify
-          presentation: github-pr
-      - name: Upload Verify result
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: quality-result-verify-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/quality-graph/verify.json
-          if-no-files-found: error
-          retention-days: 7
-      - name: Enforce Verify result
-        if: always()
-        shell: bash
-        env:
-          EXIT_CODE: ${{ steps.quality-result.outputs.exit-code }}
-        run: exit "${EXIT_CODE:-2}"
     env:
       QG_FLOW_ID: review
       QG_OPERATION_ID: verify

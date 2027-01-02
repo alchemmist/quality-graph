@@ -186,6 +186,12 @@ inactive `format` path cannot rescue it.
 
 ## Reading the PR dashboard
 
+In the unreleased GitHub provider, the check name links directly to the job for
+that execution. If its URL is not available, the link opens the workflow run.
+There is no separate Summary or Logs column. For a failed
+[native check](configuration.md#native-github-checks), open the failed command
+itself to see its output, not a later enforcement step.
+
 As of v0.2.24 the rows and approval controls follow the current run's selected path. For example,
 if a web-only change selects `web-test` but not `api-test`, the dashboard shows `web-test`
 even while it waits for a runner. It does not show `api-test` as passed or skipped. The native

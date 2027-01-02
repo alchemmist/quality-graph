@@ -1,5 +1,21 @@
 # Migrating an existing repository
 
+## Native GitHub checks
+
+**Unreleased.** Upgrade the trusted publisher before removing result uploads.
+An older publisher expects an artifact from every executed check.
+
+1. With the existing CLI and provider, update only `runtime.publisher-action`
+   to the compatible immutable release commit. Regenerate and merge that change first.
+1. Upgrade the CLI and provider together. Update `runtime.action` and regenerate
+   with `qg generate`. Review the generated diff, run `qg validate` and commit it.
+   Regenerate open PRs too: the new publisher verifies the exact generated workflow
+   and will reject stale execution files. Do not retry an old SHA to migrate it.
+1. On a test PR, confirm an ordinary failure links to its command log. Check that
+   explicit report consumers still receive their artifacts. To preserve automatic
+   uploads for ordinary checks, [disable native checks](configuration.md#native-github-checks)
+   and regenerate using the new compiler.
+
 ## Upgrade a GitHub release train to v0.2.28
 
 Existing trains keep their current behavior. If you do not need admin waivers, leave

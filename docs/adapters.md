@@ -5,7 +5,7 @@ All adapters produce the same Result Protocol and reporting path.
 ## Exit code
 
 Omit `results` to map a successful command to `passed` and any other outcome to a distinct
-command failure. No report file is required.
+command failure. No report file is required. On GitHub, [eligible checks](configuration.md#native-github-checks) use job metadata instead of uploading a Result.
 
 An exit-code adapter may optionally read captured UTF-8 command output:
 

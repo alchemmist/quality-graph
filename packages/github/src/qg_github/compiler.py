@@ -30,6 +30,7 @@ from quality_graph_core.graph import (
     LuaAdapter,
     Node,
     Profile,
+    ResultAdapter,
     Step,
 )
 from quality_graph_core.projection import project_event
@@ -104,6 +105,7 @@ class _GitHubConfiguration:
     upload_artifact_action: str
     default_branch: str
     merge_required: bool
+    native_checks: bool
 
 
 class WorkflowDumper(yaml.SafeDumper):
@@ -143,9 +145,19 @@ def _validate_github_graph(graph: Graph) -> _GitHubConfiguration:
     if not isinstance(runtime, dict):
         message = "GitHub provider requires a runtime object"
         raise TypeError(message)
-    if runtime.keys() - {"action", "publisher-action", "upload-artifact-action", "publication"}:
+    if runtime.keys() - {
+        "action",
+        "publisher-action",
+        "upload-artifact-action",
+        "publication",
+        "native-checks",
+    }:
         message = "GitHub runtime contains unknown fields"
         raise ValueError(message)
+    native = runtime.get("native-checks", True)
+    if not isinstance(native, bool):
+        message = "GitHub native-checks must be a boolean"
+        raise TypeError(message)
     action = _runtime_action(runtime.get("action"), "runtime")
     publisher_action = _runtime_action(runtime.get("publisher-action", action), "publisher")
     publication = runtime.get("publication", "workflow-run")
@@ -171,6 +183,7 @@ def _validate_github_graph(graph: Graph) -> _GitHubConfiguration:
         upload_artifact_action,
         default_branch,
         merge_required,
+        native,
     )
 
 
@@ -662,6 +675,9 @@ def _execution_workflow(
     flow: Flow | None = None,
 ) -> dict[str, JsonValue]:
     profiles = graph.expanded_profiles(CAPABILITIES.profile_defaults)
+    train = graph.provider.values.get("release-train")
+    if flow and flow.trigger == "release-train" and isinstance(train, dict) and "waivers" in train:
+        configuration = replace(configuration, native_checks=False)
     context = _ExecutionContext(configuration, digest, projection.event == "pull-request", flow)
     routed = any(node.condition is not None or node.join_active for node in projection.nodes)
     jobs: dict[str, JsonValue] = {}
@@ -720,19 +736,54 @@ def _reserve_evidence_names(steps: tuple[dict[str, JsonValue], ...], title: str)
             step["name"] = f"User step: {name}"
 
 
+def is_native(node: Node) -> bool:
+    """Use GitHub exit status only when no adapter or approval can reinterpret it."""
+    return (
+        node.condition is None
+        and not node.steps
+        and node.result == ResultAdapter()
+        and node.policy.blocking
+        and node.policy.blocking_severities == ("error",)
+    )
+
+
 def _execution_job(
     node: Node, profile: Profile, context: _ExecutionContext
 ) -> dict[str, JsonValue]:
     configuration, graph_digest, flow = context.configuration, context.graph_digest, context.flow
-    runner = cast("str", profile.runner)
     command = _workflow_step(node.step)
-    command.update(
-        {
-            "name": f"Run {node.title}",
-            "id": "quality-command",
-            "continue-on-error": True,
-        }
+    command.update({"name": f"Run {node.title}", "id": "quality-command"})
+    native = (configuration.native_checks and is_native(node)) or bool(
+        flow and node.id in flow.reuse
     )
+    if not native:
+        command["continue-on-error"] = True
+    steps = [_workflow_step(step) for step in profile.setup]
+    commands = [_workflow_step(step) for step in node.steps] if node.steps else [command]
+    gated = (
+        context.pull_request
+        and node.policy.approvals.node
+        and (flow is None or flow.presentation == "github-pr")
+    )
+    if gated:
+        _reserve_evidence_names((*steps, *commands), node.title)
+        steps.append(
+            {
+                "name": "Check pending node approval",
+                "id": "quality-gate",
+                "if": "github.event_name == 'pull_request'",
+                "uses": configuration.runtime_action,
+                "continue-on-error": True,
+                "with": {"operation": "approval-gate", "node-id": node.id},
+            }
+        )
+        for step in commands:
+            step["if"] = "steps.quality-gate.outputs.avoid != 'true'"
+    if native:
+        for step in steps:
+            if step.get("name") == command["name"]:
+                step["name"] = f"Setup: {node.title}"
+        return _job(node, profile, context, [*steps, *commands], gated=gated)
     result_path = f"${{{{ runner.temp }}}}/quality-graph/{node.id}.json"
     inputs = _collection_inputs(node, graph_digest, flow)
     if (
@@ -764,42 +815,25 @@ def _execution_job(
         "env": {"EXIT_CODE": "${{ steps.quality-result.outputs.exit-code }}"},
         "run": 'exit "${EXIT_CODE:-2}"',
     }
-    steps = [_workflow_step(step) for step in profile.setup]
-    commands = [_workflow_step(step) for step in node.steps] if node.steps else [command]
+    if gated:
+        inputs["execution-avoided"] = "${{ steps.quality-gate.outputs.avoid }}"
+    return _job(node, profile, context, [*steps, *commands, collect, upload, enforce], gated=gated)
+
+
+def _job(
+    node: Node, profile: Profile, context: _ExecutionContext, steps: list[JsonValue], *, gated: bool
+) -> dict[str, JsonValue]:
+    flow, graph_digest = context.flow, context.graph_digest
     permissions = _json_string_mapping(
         node.permissions if node.permissions is not None else profile.permissions or {}
     )
-    if (
-        context.pull_request
-        and node.policy.approvals.node
-        and (flow is None or flow.presentation == "github-pr")
-    ):
-        _reserve_evidence_names((*steps, *commands), node.title)
-        steps.append(
-            {
-                "name": "Check pending node approval",
-                "id": "quality-gate",
-                "if": "github.event_name == 'pull_request'",
-                "uses": configuration.runtime_action,
-                "continue-on-error": True,
-                "with": {"operation": "approval-gate", "node-id": node.id},
-            }
-        )
+    if gated:
         permissions.setdefault("pull-requests", "read")
-        for step in commands:
-            step["if"] = "steps.quality-gate.outputs.avoid != 'true'"
-        inputs["execution-avoided"] = "${{ steps.quality-gate.outputs.avoid }}"
     value: dict[str, JsonValue] = {
         "name": node.title,
-        "runs-on": runner,
+        "runs-on": profile.runner,
         "permissions": permissions,
-        "steps": [
-            *steps,
-            *commands,
-            collect,
-            upload,
-            enforce,
-        ],
+        "steps": steps,
     }
     if node.needs:
         value["needs"] = list(node.needs)

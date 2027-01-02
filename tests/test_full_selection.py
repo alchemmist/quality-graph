@@ -61,11 +61,12 @@ def test_full_workflow_and_manifest_share_the_concrete_plan() -> None:
             assert logical == physical
         assert next(n for n in nodes if n["id"] == "coverage")["operation"] == operation
         steps = rendered["coverage"]["steps"]
-        inputs = next(s["with"] for s in steps if s.get("id") == "quality-result")
-        assert inputs["operation-id"] == operation
-        assert inputs["flow-id"] == flow
-        assert inputs["graph-digest"] == compiled.graph_digest
-        assert steps[-1]["run"] == 'exit "${EXIT_CODE:-2}"'
+        env = rendered["coverage"]["env"]
+        assert env["QG_OPERATION_ID"] == operation
+        assert env["QG_FLOW_ID"] == flow
+        assert env["QG_GRAPH_DIGEST"] == compiled.graph_digest
+        assert steps[-1]["id"] == "quality-command"
+        assert "continue-on-error" not in steps[-1]
     join = yaml.safe_load(files["quality-graph.yml"])["jobs"]["build"]["if"]
     assert "!cancelled() && !failure()" in join
     assert "needs.qg_paths.outputs.ui == 'false'" in join

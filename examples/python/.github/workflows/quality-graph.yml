@@ -119,35 +119,5 @@ jobs:
       - run: git diff --check origin/main...HEAD
         name: Run Diff check
         id: quality-command
-        continue-on-error: true
-      - name: Collect Diff check result
-        id: quality-result
-        if: always()
-        uses: alchemmist/quality-graph@be876482dcac45c89411cf3ce9ae6d35794c7a8a
-        with:
-          operation: collect
-          node-id: diff
-          title: Diff check
-          adapter: exit-code
-          report-path: ''
-          command-outcome: ${{ steps.quality-command.outcome }}
-          graph-digest: 2d33cd02c22dc2016a68d90c661827062bdccb4e355efbe500148fa384e8ed95
-          approval-findings: 'true'
-          approval-files: 'false'
-          approval-node: 'false'
-      - name: Upload Diff check result
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: quality-result-diff-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/quality-graph/diff.json
-          if-no-files-found: error
-          retention-days: 7
-      - name: Enforce Diff check result
-        if: always()
-        shell: bash
-        env:
-          EXIT_CODE: ${{ steps.quality-result.outputs.exit-code }}
-        run: exit "${EXIT_CODE:-2}"
     needs:
       - test
