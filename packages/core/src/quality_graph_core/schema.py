@@ -11,6 +11,12 @@ from quality_graph_core.graph import (
     DECISION_EVENTS,
     MAX_CHANGED_GLOBS,
     MAX_CONDITION_LENGTH,
+    MAX_REUSE_INPUTS,
+    MAX_REUSE_NODES,
+    MAX_REUSE_PATH_LENGTH,
+    REUSE_AGE_PATTERN,
+    REUSE_ENVIRONMENT_PATTERN,
+    REUSE_INPUT_PATTERN,
 )
 from quality_graph_core.result import MAX_CONTROLS, MAX_FINDINGS
 
@@ -541,6 +547,28 @@ def graph_schema_value() -> dict[str, JsonValue]:
     return schema
 
 
+def _reuse_schema(identifier: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    inputs = _array_schema(
+        _string_schema(maximum=MAX_REUSE_PATH_LENGTH, pattern=REUSE_INPUT_PATTERN),
+        MAX_REUSE_INPUTS,
+    )
+    inputs.update({"minItems": 1, "uniqueItems": True})
+    return {
+        "type": "object",
+        "minProperties": 1,
+        "maxProperties": MAX_REUSE_NODES,
+        "propertyNames": identifier,
+        "additionalProperties": _object_schema(
+            {
+                "inputs": inputs,
+                "environment": _string_schema(pattern=REUSE_ENVIRONMENT_PATTERN),
+                "max-age": _string_schema(pattern=REUSE_AGE_PATTERN),
+            },
+            ("inputs", "environment", "max-age"),
+        ),
+    }
+
+
 def _flow_schema(identifier: dict[str, JsonValue]) -> dict[str, JsonValue]:
     branches = _array_schema(_string_schema(minimum=1, maximum=255), 100)
     branches.update({"minItems": 1, "uniqueItems": True})
@@ -566,12 +594,21 @@ def _flow_schema(identifier: dict[str, JsonValue]) -> dict[str, JsonValue]:
                 "additionalProperties": identifier,
             },
             "nodes": _placements_schema(identifier, gate=True),
+            "reuse": _reuse_schema(identifier),
         },
         ("trigger",),
     )
     flow["anyOf"] = [{"required": ["nodes"]}, {"required": ["dag"]}]
     flow["if"] = {"required": ["selection"], "properties": {"selection": {"const": "full"}}}
     flow["then"] = {"required": ["dag"]}
+    flow["dependentSchemas"] = {
+        "reuse": {
+            "properties": {
+                "trigger": {"const": "release-train"},
+                "dependencies": {"const": "graph"},
+            }
+        }
+    }
     return flow
 
 

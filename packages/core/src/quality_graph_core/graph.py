@@ -29,6 +29,15 @@ MAX_AFTER_SCRIPT_COMMANDS = 100
 MAX_ARTIFACT_PATHS = 100
 MAX_CHANGED_GLOBS = 100
 MAX_CONDITION_LENGTH = 255
+MAX_REUSE_NODES = 16
+MAX_REUSE_INPUTS = 24
+MAX_REUSE_PATH_LENGTH = 255
+_SECONDS_PER_DAY = 86_400
+_MAX_REUSE_AGE = 30 * _SECONDS_PER_DAY
+_REUSE_SEGMENT = r"(?!(?:\.{1,2}|\.git)(?:/|$))[a-zA-Z0-9._+@-]+"
+REUSE_INPUT_PATTERN = rf"^{_REUSE_SEGMENT}(?:/{_REUSE_SEGMENT})*(?:/\*\*)?$"
+REUSE_ENVIRONMENT_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9._+@:-]{0,127}$"
+REUSE_AGE_PATTERN = r"^(?:[1-9]|[12][0-9]|30)d$"
 DECISION_EVENTS = ("pull_request", "push")
 _BRANCH_SEGMENT = r"[a-zA-Z0-9_+@-][a-zA-Z0-9._+@-]*"
 BRANCH_PATTERN = rf"^(?!.*\.\.)(?!-){_BRANCH_SEGMENT}(?:/{_BRANCH_SEGMENT})*$"
@@ -324,6 +333,32 @@ class FlowNode:
 
 
 @dataclass(frozen=True)
+class ReusePolicy:
+    """Attest a check's complete snapshot inputs and bound evidence age in seconds."""
+
+    inputs: tuple[str, ...]
+    environment: str
+    max_age: int
+
+    def __post_init__(self) -> None:
+        """Keep the snapshot declaration bounded, literal and unambiguous."""
+        count = len(self.inputs)
+        if not 1 <= count <= MAX_REUSE_INPUTS or len(set(self.inputs)) != count:
+            message = f"reuse inputs must contain 1 to {MAX_REUSE_INPUTS} unique paths"
+            raise ValueError(message)
+        for path in self.inputs:
+            if len(path) > MAX_REUSE_PATH_LENGTH or not re.fullmatch(REUSE_INPUT_PATTERN, path):
+                message = "reuse inputs require safe repository-relative files or directory/**"
+                raise ValueError(message)
+        if not re.fullmatch(REUSE_ENVIRONMENT_PATTERN, self.environment):
+            message = "reuse environment must be a literal identifier of at most 128 characters"
+            raise ValueError(message)
+        if self.max_age % _SECONDS_PER_DAY or not 0 < self.max_age <= _MAX_REUSE_AGE:
+            message = "reuse max-age must be 1d to 30d"
+            raise ValueError(message)
+
+
+@dataclass(frozen=True)
 class Flow:
     """Own membership, trigger, scheduling and presentation for an execution."""
 
@@ -334,6 +369,7 @@ class Flow:
     presentation: str = "none"
     branches: tuple[str, ...] = ()
     concurrency: str | None = None
+    reuse: Mapping[str, ReusePolicy] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -677,6 +713,29 @@ def _shared_nodes(
     return tuple(replace(node, operation=overrides.get(node.id, node.operation)) for node in nodes)
 
 
+def _parse_reuse(value: JsonValue) -> dict[str, ReusePolicy]:
+    policies = JSON.object(value, "flow reuse")
+    if not policies:
+        message = "flow reuse must not be empty"
+        raise ValueError(message)
+    result = {}
+    for key, raw in policies.items():
+        _identifier(key, "reuse node")
+        policy = JSON.object(raw, f"reuse {key}")
+        _reject_unknown(policy, {"inputs", "environment", "max-age"}, f"reuse {key}")
+        age = JSON.string(policy.get("max-age"), "reuse max-age")
+        if not re.fullmatch(REUSE_AGE_PATTERN, age):
+            message = "reuse max-age must be 1d to 30d"
+            raise ValueError(message)
+        inputs = JSON.array(policy.get("inputs"), "reuse inputs")
+        result[key] = ReusePolicy(
+            tuple(JSON.string(item, "reuse input") for item in inputs),
+            JSON.string(policy.get("environment"), "reuse environment"),
+            int(age[:-1]) * _SECONDS_PER_DAY,
+        )
+    return result
+
+
 def _parse_flow(
     name: str,
     data: dict[str, JsonValue],
@@ -695,6 +754,7 @@ def _parse_flow(
             "dag",
             "overrides",
             "selection",
+            "reuse",
         },
         f"flow {name}",
     )
@@ -724,6 +784,7 @@ def _parse_flow(
         JSON.string(data.get("presentation", "none"), "presentation"),
         branches,
         JSON.optional_string(data.get("concurrency"), "flow concurrency"),
+        _parse_reuse(data["reuse"]) if "reuse" in data else {},
     )
     selection = data.get("selection", "selective")
     if selection == "selective":
@@ -837,9 +898,50 @@ def _validate_flow(
     _validate_flow_settings(flow)
     flow.dependencies.validate(flow.nodes)
     nodes = _resolve_flow_nodes(flow, operations, DependencyPolicy.GRAPH)
-    _validate_node_references(
-        nodes, {profile.id: profile for profile in profiles}, _unique_nodes(nodes)
-    )
+    by_id = _unique_nodes(nodes)
+    _validate_node_references(nodes, {profile.id: profile for profile in profiles}, by_id)
+    if flow.reuse:
+        _validate_reuse(flow, by_id)
+
+
+def _validate_reuse(flow: Flow, nodes: Mapping[str, Node]) -> None:
+    if flow.trigger != "release-train" or flow.dependencies is not DependencyPolicy.GRAPH:
+        message = "reuse requires a release-train flow with graph dependencies"
+        raise ValueError(message)
+    if len(flow.reuse) > MAX_REUSE_NODES:
+        message = f"reuse supports at most {MAX_REUSE_NODES} checks per flow"
+        raise ValueError(message)
+    for key in flow.reuse:
+        node = nodes.get(key)
+        if node is None or node.condition is not None:
+            message = f"flow {flow.id}: reuse requires an executable placement: {key}"
+            raise ValueError(message)
+        if (
+            not node.policy.blocking
+            or node.policy.blocking_severities != (Severity.ERROR,)
+            or node.result != ResultAdapter()
+            or node.artifact_paths
+            or node.after_script
+        ):
+            message = f"reuse {key} requires a blocking exit-code check without reports or cleanup"
+            raise ValueError(message)
+        _validate_snapshot_command(node)
+
+
+def _validate_snapshot_command(node: Node) -> None:
+    """Reject visible dynamic inputs; authors still attest purity of the program itself."""
+    command = (node.step.run or "").strip()
+    executable = re.match(r"(?:[a-zA-Z0-9._+@/-]*/)?([a-zA-Z0-9._+@-]+)(?:\s|$)", command)
+    if (
+        executable is None
+        or executable.group(1) in {"git", "date", "curl", "wget"}
+        or node.steps
+        or node.step.arguments
+        or node.step.shell not in (None, "sh", "bash")
+        or re.search(r"[\r\n$`;&|<>]", command)
+    ):
+        message = f"reuse {node.id} requires a single deterministic run command"
+        raise ValueError(message)
 
 
 def _resolve_flow_nodes(

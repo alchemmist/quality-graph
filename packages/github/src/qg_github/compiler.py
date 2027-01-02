@@ -504,6 +504,15 @@ def _flow_value(flow: Flow) -> dict[str, JsonValue]:
             for node in flow.nodes
         ],
     }
+    if flow.reuse:
+        value["reuse"] = {
+            key: {
+                "inputs": list(policy.inputs),
+                "environment": policy.environment,
+                "maxAgeSeconds": policy.max_age,
+            }
+            for key, policy in flow.reuse.items()
+        }
     return value
 
 

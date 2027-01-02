@@ -1,0 +1,54 @@
+---
+version: 0
+provider:
+  name: github
+  configuration:
+    runtime:
+      action: alchemmist/quality-graph@be876482dcac45c89411cf3ce9ae6d35794c7a8a
+    release-train:
+      repository: acme/demo
+      schedule: '7,22,37,52 * * * *'
+      workflow-dispatch: true
+      artifact: source
+profiles:
+  default:
+    runner: ubuntu-latest
+    setup:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: 'false'}
+operations:
+  syntax:
+    run: bash -n smoke.sh
+  verify:
+    run: git fsck --no-dangling
+  accept:
+    run: git diff --check "$QG_BASE_SHA" "$QG_HEAD_SHA"
+  package:
+    steps:
+      - run: git archive -o source.tar "$QG_HEAD_SHA"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.QG_ARTIFACT }}
+          path: source.tar
+          if-no-files-found: error
+dags:
+  quality:
+    verify: {}
+    syntax: {}
+flows:
+  review:
+    trigger: pull-request
+    presentation: github-pr
+    dag: quality
+  release:
+    trigger: release-train
+    dag: quality
+    selection: full
+    reuse:
+      syntax:
+        inputs: [smoke.sh]
+        environment: hosted-bash-v1
+        max-age: 7d
+    nodes:
+      accept: {after-required: true}
+      package: {needs: [accept]}

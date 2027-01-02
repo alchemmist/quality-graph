@@ -98,3 +98,10 @@ of the lane. Use separate identities for admission, reconciliation and publicati
 
 From the repository root run `qg validate --root examples/train`, `pytest tests/test_train.py`
 and `bash examples/train/smoke.sh` (Bash and jq, stub GitHub and resolver).
+
+### Retry with snapshot checks (unreleased)
+
+Use [reuse.yaml](reuse.yaml) instead of `qg.yaml` and regenerate with the source
+compiler. Only `bash -n smoke.sh` is eligible: it parses the script without running
+it. Keep the history check, range comparison and archive fresh. See the
+[trust requirements](../../docs/release-trains.md#reuse-a-passing-check).

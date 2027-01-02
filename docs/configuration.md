@@ -266,3 +266,5 @@ Finding approvals default on; file and node approvals are explicit opt-ins.
 Global label management is off by default. Enabling it requires an aggregate `failing`
 label. Label objects support `name`, six-digit `color`, `description`, and `create`.
 `enabled: false` performs no label API reads or writes.
+
+For release flows only, see [snapshot check reuse](release-trains.md#reuse-a-passing-check) (unreleased).

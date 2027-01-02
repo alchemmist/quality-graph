@@ -217,3 +217,87 @@ jq '{run_id, head_sha, waivers: (.waivers // [])}' receipt/candidate.json
 - **Verification failed:** keep publication blocked. Inspect the watchdog and verification
   logs, reconcile the lease and use a fresh authorized dispatch if needed. Re-running jobs
   does not carry an authorization into a second attempt.
+
+## Reuse a passing check
+
+**Unreleased, GitHub only.** By default every admitted train executes every check.
+To opt in, add a `reuse` mapping to the release flow, keyed by node ID:
+
+```yaml
+reuse:
+  syntax:
+    inputs: [smoke.sh]
+    environment: hosted-bash-v1
+    max-age: 7d
+```
+
+In the [example](https://github.com/alchemmist/quality-graph/blob/main/examples/train/reuse.yaml), `syntax` runs `bash -n smoke.sh`.
+If that command passes on A but packaging fails, B may reuse the pass even if
+other files changed. A second check can independently reuse a pass from another
+failed train. Reverting a file restores its earlier snapshot; intervening commits
+do not matter. This does **not** make either check optional. Prerequisites still
+have to succeed, and acceptance and packaging still run against the current head.
+
+### Decide whether a check is safe
+
+Declare **everything the command reads**, including scripts, shared config and
+lockfiles. Use repository-relative tracked file names or `directory/**` for a
+subtree. Treat this as a reviewed assertion, not dependency discovery. QG cannot
+prove what shell code reads or whether it has side effects. Never opt in checks
+that need history, base/head identity, time, network state, secrets, outputs from
+other jobs or mutable tools. Do not reuse artifact producers, deployment, live
+smoke tests or acceptance. A hit restores no files or reports.
+
+Use a blocking single command on `ubuntu-latest` with only SHA-pinned checkout
+and credentials persistence disabled. The environment label is your version of
+the execution assumptions, not proof of an immutable runner. QG also compares
+hosted image version, OS and architecture. If identical image metadata cannot
+establish equivalence for your tools, leave reuse off. Bump `environment` when
+assumptions change. Graph changes can invalidate even unrelated checks.
+
+### Verify a retry
+
+After admission a separate read-only job inspects Actions history and Git trees.
+It does not use resolver credentials or run project code. Protect the default
+branch and generated workflow, review changes to the declaration and pins, and
+trust GitHub's run, job and runner metadata. Do not rely on an artifact name,
+cache entry or green workflow. A completed check can survive later cancellation
+of its workflow; a cancelled check or failed post step cannot supply a pass.
+A reused job is not another execution and cannot extend the original expiry.
+
+Inspect the job summary for the original run, job, head and age. To investigate
+an unexpected hit, dispatch with `force-fresh` enabled. This bypasses lookup,
+not admission, the lane lock or retry limits. Remove `reuse` and regenerate to
+disable the optimization. A miss runs the command normally; a hard planner job
+failure blocks the train rather than bypassing a dependency. The publisher must
+still validate the new candidate and its current-run bundle.
+
+### Limits and cost
+
+Use at most 16 checks, 24 input patterns per check and `max-age` from `1d` to
+`30d`. Enable `workflow-dispatch` for manual recovery. Do not combine waiver
+supervision and reuse in one train. Empty matches, symlinks, submodules, LFS
+pointers and checkout transformations are not reusable. The snapshot includes
+raw tracked paths, modes, object types and IDs, not the whole commit ID.
+
+The planner reads up to 31 workflow runs including the current run, newest first.
+It stops before fetching a twelfth distinct revision (including the current one)
+or after inspecting 20 matching attempts (up to 100 jobs each, 4 MiB per response).
+Non-admitted ticks also consume this budget. `max-age` limits evidence age;
+it does not guarantee that the search reaches that far back.
+It fetches each distinct revision once into a temporary bare repository and
+requires identical workflow content. Large repositories (over 100,000 tree
+entries), missing history, metadata gaps and API errors can force execution.
+The newest matching original execution wins; a later failure or overlapping
+results block an older pass. Trust protected branch governance throughout the
+lookback period and keep Actions history intact. No uploaded manifest is trusted.
+
+In the two-failed-train A/B/C test, the mock Actions service received three
+requests (one run list and two job lists). The compiled retry adds one planner
+job, retains both check allocations and skips both checkout/command pairs on
+hits. For scale, five local trials cloning this repository from disk at depth
+one and running the example syntax check took a median 225 ms including temp
+directory creation and cleanup; the command with that harness alone took 19 ms.
+These are local proxies, not hosted savings. The tiny example is for teaching:
+runner startup, Git fetches and history lookup can easily cost more. Compare
+hosted step timings against a forced retry before enabling this for a real check.

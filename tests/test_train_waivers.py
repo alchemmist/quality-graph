@@ -375,3 +375,15 @@ def test_implicit_bash_pipeline(execute: Execute, monkeypatch: pytest.MonkeyPatc
     with pytest.raises(SystemExit) as result:
         execute(NODE)
     assert result.value.code == 0
+
+
+def test_reuse_cannot_promote_a_waived_check() -> None:
+    source = (
+        Path("examples/train/reuse.yaml")
+        .read_text()
+        .replace(
+            "artifact: source", "artifact: source\n      waivers: {issue: 42, tests: [syntax]}"
+        )
+    )
+    with pytest.raises(ValueError, match="reuse"):
+        compile_graph(Graph.from_yaml(source))
