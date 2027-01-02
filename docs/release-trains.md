@@ -280,8 +280,11 @@ supervision and reuse in one train. Empty matches, symlinks, submodules, LFS
 pointers and checkout transformations are not reusable. The snapshot includes
 raw tracked paths, modes, object types and IDs, not the whole commit ID.
 
-The planner reads one page of 11 workflow runs including the current run and
-at most 100 jobs per matching attempt, with a 4 MiB limit per API response.
+The planner reads up to 31 workflow runs including the current run, newest first.
+It stops before fetching a twelfth distinct revision (including the current one)
+or after inspecting 20 matching attempts (up to 100 jobs each, 4 MiB per response).
+Non-admitted ticks also consume this budget. `max-age` limits evidence age;
+it does not guarantee that the search reaches that far back.
 It fetches each distinct revision once into a temporary bare repository and
 requires identical workflow content. Large repositories (over 100,000 tree
 entries), missing history, metadata gaps and API errors can force execution.

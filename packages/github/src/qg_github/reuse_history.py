@@ -10,7 +10,9 @@ from http import HTTPStatus
 from http.client import HTTPSConnection
 from typing import NamedTuple, NotRequired, TypedDict
 
-_RUN_LIMIT = 11
+_RUN_LIMIT = 31
+_SNAPSHOT_LIMIT = 11
+_JOB_PAGE_LIMIT = 20
 _JOB_LIMIT = 100
 _PAGE_BYTES = 4 * 1024 * 1024
 _TRAIN = ".github/workflows/quality-graph-train.yml"
@@ -265,14 +267,20 @@ def history(
     workflow, keys = snapshot(current)
     snapshots = {current: (workflow, keys)}
     records: dict[str, list[_Observation]] = {node: [] for node in policies}
+    pages = 0
     for run in _recent_runs():
+        if pages >= _JOB_PAGE_LIMIT:
+            break
         head = run["head_sha"]
         if head not in snapshots:
+            if len(snapshots) >= _SNAPSHOT_LIMIT:
+                break
             snapshots[head] = snapshot(head)
         source, candidates = snapshots[head]
         matched = [node for node in keys if keys[node] == candidates.get(node)]
         if workflow != source or not matched:
             continue
+        pages += 1
         base, jobs = _admitted_jobs(run)
         if not jobs:
             continue

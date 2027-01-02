@@ -187,6 +187,9 @@ def publishes_mr(graph: Graph, flow_id: str) -> bool:
 def graph_digest(graph: Graph) -> str:
     """Preserve pre-extension digests without filtering user-defined mapping keys."""
     payload = asdict(graph)
+    for flow in payload["flows"]:
+        if not flow["reuse"]:
+            del flow["reuse"]
     for node in (*payload["nodes"], *payload["operations"]):
         for field in ("after_script", "artifact_paths"):
             if not node[field]:

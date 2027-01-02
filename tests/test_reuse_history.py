@@ -101,7 +101,7 @@ class Timeline:
         assert path.startswith("/repos/acme/demo/actions/")
         route = path.removeprefix("/repos/acme/demo/actions/")
         self.requests.append(route)
-        if route == "workflows/quality-graph-train.yml/runs?per_page=11":
+        if route == "workflows/quality-graph-train.yml/runs?per_page=31":
             page = {"total_count": len(self.runs), "workflow_runs": self.runs}
         else:
             source = int(route.split("/")[1])
@@ -323,7 +323,7 @@ def test_missing_current_run_or_oversized_run_page_is_a_gap(timeline: Timeline) 
     timeline.runs.pop(0)
     with pytest.raises(ValueError, match="release history"):
         timeline.decide()
-    timeline.runs = [run(number, A) for number in range(12, 0, -1)]
+    timeline.runs = [run(number, A) for number in range(32, 0, -1)]
     with pytest.raises(ValueError, match="release history"):
         timeline.decide()
 
@@ -332,4 +332,38 @@ def test_partial_or_empty_inputs_never_match_unobserved_keys(timeline: Timeline)
     timeline.snapshots[C] = (WORKFLOW, {"web": "2" * 64})
     timeline.snapshots[B] = (WORKFLOW, {})
     assert timeline.decide() == {"api": {"reason": "no-match"}, "web": {"reason": "no-match"}}
+    assert len(timeline.requests) == 1
+
+
+@pytest.mark.parametrize(("ticks", "hit"), [(11, True), (20, False)])
+def test_idle_ticks_share_snapshots_but_job_pages_are_bounded(
+    timeline: Timeline, monkeypatch: pytest.MonkeyPatch, ticks: int, *, hit: bool
+) -> None:
+    current = ticks + 2
+    monkeypatch.setenv("GITHUB_RUN_ID", str(100 + current))
+    monkeypatch.setenv("GITHUB_RUN_NUMBER", str(current))
+    timeline.runs = [run(current, C)]
+    for number in range(current - 1, 1, -1):
+        timeline.runs.append(run(number, B))
+        batch = jobs(number, B)
+        for job in batch[1:]:
+            job["conclusion"] = "skipped"
+        timeline.sources[100 + number] = batch
+    timeline.runs.append(run(1, A))
+    assert (timeline.decide()["api"]["reason"] == "hit") is hit
+    assert len(timeline.requests) == 1 + min(20, ticks + 1)
+
+
+def test_revision_budget_stops_before_unknown_older_head(
+    timeline: Timeline, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_RUN_ID", "112")
+    monkeypatch.setenv("GITHUB_RUN_NUMBER", "12")
+    timeline.runs = [run(12, C)]
+    for number in range(11, 1, -1):
+        head = f"{number:040x}"
+        timeline.runs.append(run(number, head))
+        timeline.snapshots[head] = (WORKFLOW, {})
+    timeline.runs.append(run(1, A))
+    assert timeline.decide()["api"]["reason"] == "no-match"
     assert len(timeline.requests) == 1
